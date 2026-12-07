@@ -1,7 +1,7 @@
-# Local development services for Pramaan.
+# Local development services for SatyaLens.
 # Run from the repo root:
 #   docker compose -f infra/docker-compose.yml --env-file .env up -d
-name: pramaan
+name: satyalens
 
 services:
   postgres:
@@ -67,7 +67,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET: ${MINIO_BUCKET:-pramaan-media}
+      MINIO_BUCKET: ${MINIO_BUCKET:-satyalens-media}
 
 volumes:
   pgdata:

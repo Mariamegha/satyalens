@@ -1,4 +1,4 @@
-# Pramaan (प्रमाण, "proof")
+# SatyaLens (सत्य, "truth")
 
 An open, agentic AI system that checks Indian-language videos for misinformation: does the
 **claim match the footage**, **where did the footage really come from**, is it a

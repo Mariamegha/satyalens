@@ -4,7 +4,7 @@
 - **Date:** 2026-12-07
 
 ## Context
-Pramaan is built by one developer on a Windows 11 laptop with no NVIDIA GPU. It must
+SatyaLens is built by one developer on a Windows 11 laptop with no NVIDIA GPU. It must
 stay reproducible for reviewers and cheap to run, while still training its own models.
 
 ## Decisions

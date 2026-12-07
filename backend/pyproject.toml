@@ -3,9 +3,9 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pramaan-backend"
+name = "satyalens-backend"
 version = "0.1.0"
-description = "Pramaan: agentic verification of Indian-language video misinformation"
+description = "SatyaLens: agentic verification of Indian-language video misinformation"
 requires-python = ">=3.11"
 # Runtime dependencies get added step by step (FastAPI arrives in 0.2).
 dependencies = []
