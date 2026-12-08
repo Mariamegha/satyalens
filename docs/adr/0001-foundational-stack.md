@@ -15,8 +15,12 @@ stay reproducible for reviewers and cheap to run, while still training its own m
    Claude or a local model (Ollama/vLLM) can be swapped in by config.
 3. **Flutter web for the review dashboard**, because the developer already knows Flutter,
    bloc and go_router; effort goes into the AI, not a new UI stack.
-4. **docker-compose for local services**: Postgres 17 + pgvector, Redis, MinIO (S3 API).
-   MinIO is pinned to its last community image; any S3-compatible store can replace it.
+4. **docker-compose for local services**: Postgres 17 + pgvector, Redis, and S3-compatible
+   object storage. The official `minio/minio` / `minio/mc` images stopped being
+   anonymously pullable (Dec 2026), so object storage runs **pgsty/silo**, a maintained
+   MinIO fork, pinned to `RELEASE.2026-11-12T00-00-00Z`. It keeps the MinIO S3 API,
+   `MINIO_*` env vars, `/minio/*` health routes and ports 9000/9001; its bundled `mcli`
+   client creates the bucket. The app only uses the S3 API, so any S3 store can replace it.
 5. **Tooling:** venv + pip with `pyproject.toml`, ruff (lint + format), pytest, mypy
    (strict), pre-commit.
 
