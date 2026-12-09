@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings
 from app.main import create_app
 from app.storage.object_storage import S3ObjectStorage
+from app.worker.celery_app import create_celery_app
 
 pytestmark = pytest.mark.integration
 
@@ -62,8 +63,21 @@ def storage_client(migrated_settings: Settings) -> S3ObjectStorage:
 
 
 @pytest.fixture
-def client(migrated_settings: Settings, storage_client: S3ObjectStorage) -> Iterator[TestClient]:
-    with TestClient(create_app(migrated_settings), raise_server_exceptions=False) as c:
+def api_settings(migrated_settings: Settings) -> Iterator[Settings]:
+    """Real services, but tasks go to Redis DB 14 (purged afterwards), never to the
+    queue a running development worker consumes."""
+    settings = migrated_settings.model_copy(update={"celery_broker_db": 14})
+    yield settings
+    app = create_celery_app(settings, with_result_backend=False)
+    try:
+        app.control.purge()
+    finally:
+        app.close()
+
+
+@pytest.fixture
+def client(api_settings: Settings, storage_client: S3ObjectStorage) -> Iterator[TestClient]:
+    with TestClient(create_app(api_settings), raise_server_exceptions=False) as c:
         yield c
 
 
@@ -99,7 +113,11 @@ def _storage_key(settings: Settings, video_id: str) -> str:
 def test_readiness_with_real_services(client: TestClient) -> None:
     response = client.get("/health/ready")
     assert response.status_code == 200
-    assert response.json()["checks"] == {"database": "ok", "object_storage": "ok"}
+    assert response.json()["checks"] == {
+        "database": "ok",
+        "object_storage": "ok",
+        "task_queue": "ok",
+    }
 
 
 def test_submit_retrieve_and_list_real_video(
@@ -143,7 +161,7 @@ def test_real_ffprobe_rejects_fake_mp4(client: TestClient) -> None:
 
 
 def test_database_failure_removes_real_object(
-    migrated_settings: Settings,
+    api_settings: Settings,
     sample_video: Path,
     storage_client: S3ObjectStorage,
     monkeypatch: pytest.MonkeyPatch,
@@ -164,7 +182,7 @@ def test_database_failure_removes_real_object(
     monkeypatch.setattr(repo_module.SqlVideoRepository, "add_submission", failing_add)
 
     with (
-        TestClient(create_app(migrated_settings), raise_server_exceptions=False) as client,
+        TestClient(create_app(api_settings), raise_server_exceptions=False) as client,
         sample_video.open("rb") as fh,
     ):
         response = client.post(URL, files={"file": ("x.mp4", fh, "video/mp4")})

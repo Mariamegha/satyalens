@@ -17,6 +17,7 @@ dependencies = [
     "alembic>=1.14",
     "python-multipart>=0.0.20",  # multipart/form-data parsing for uploads
     "boto3>=1.35",  # S3 API client for the object storage (SILO, S3-compatible)
+    "celery[redis]>=5.5",  # background jobs; Redis is the broker and result backend
 ]
 
 [project.optional-dependencies]
@@ -26,6 +27,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
+    "celery-types>=0.23",  # type stubs for celery/kombu (mypy strict)
 ]
 
 [tool.hatch.build.targets.wheel]

@@ -1,8 +1,8 @@
 """Shared fixtures. Tests never read the developer's real `.env` file.
 
-The test settings point the database at 127.0.0.1:1 and object storage at
-http://127.0.0.1:1, where nothing listens, so no unit test can accidentally touch
-the real local PostgreSQL or SILO. Tests that need working dependencies use
+The test settings point the database, object storage and Redis at port 1 on
+127.0.0.1, where nothing listens, so no unit test can accidentally touch the real
+local PostgreSQL, SILO or Redis. Tests that need working dependencies use
 fakes (see tests/fakes.py).
 """
 
@@ -36,6 +36,10 @@ def settings() -> Settings:
         s3_secret_key=SecretStr(TEST_S3_SECRET),
         s3_connect_timeout=0.5,
         storage_ready_timeout=1.0,
+        redis_host="127.0.0.1",
+        redis_port=1,
+        celery_publish_timeout=1.0,
+        task_queue_ready_timeout=1.0,
     )
 
 

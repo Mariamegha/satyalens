@@ -77,6 +77,41 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: ${MINIO_BUCKET:-satyalens-media}
 
+  # Celery worker (background jobs). Opt-in profile, so the default `up -d` still
+  # starts only the data services. Start it with:
+  #   docker compose -f infra/docker-compose.yml --env-file .env --profile worker up -d --build worker
+  # Configuration is passed as environment variables only; .env is not copied
+  # into the image. Inside the network services are addressed by name.
+  worker:
+    profiles: ["worker"]
+    build:
+      context: ../backend
+    image: satyalens-backend:dev
+    command: ["celery", "-A", "app.worker.main", "worker", "--loglevel=INFO", "--concurrency=2"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-true}
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.main inspect ping -d celery@$$HOSTNAME --timeout 5"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+
 volumes:
   pgdata:
   miniodata:

@@ -4,8 +4,8 @@
   database or storage outage never makes the process look dead (and get restarted).
 - `GET /health/ready`: readiness. "Can the API serve real traffic?" Checks, in
   parallel and each with a time budget, the database (`SELECT 1` through the
-  app's pool) and object storage (the media bucket is reachable). 503 if either
-  fails.
+  app's pool), object storage (the media bucket is reachable) and the task queue
+  (the Redis broker is reachable). 503 if any fails.
 """
 
 import asyncio
@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from app import __version__
-from app.api.deps import DbSessionDep, SettingsDep, StorageDep
+from app.api.deps import DbSessionDep, SettingsDep, StorageDep, TaskQueueDep
 
 router = APIRouter(tags=["health"])
 logger = logging.getLogger("app.health")
@@ -65,17 +65,25 @@ async def _run_check(name: str, check: Awaitable[object], timeout: float) -> Che
 @router.get(
     "/health/ready",
     response_model=ReadinessResponse,
-    summary="API readiness check (database and object storage)",
+    summary="API readiness check (database, object storage, task queue)",
     responses={503: {"model": ReadinessResponse, "description": "A dependency is unavailable"}},
 )
 async def ready(
-    session: DbSessionDep, storage: StorageDep, settings: SettingsDep
+    session: DbSessionDep,
+    storage: StorageDep,
+    task_queue: TaskQueueDep,
+    settings: SettingsDep,
 ) -> ReadinessResponse | JSONResponse:
-    database, object_storage = await asyncio.gather(
+    database, object_storage, queue = await asyncio.gather(
         _run_check("database", session.execute(text("SELECT 1")), settings.db_ready_timeout),
         _run_check("object_storage", storage.check(), settings.storage_ready_timeout),
+        _run_check("task_queue", task_queue.check(), settings.task_queue_ready_timeout),
     )
-    checks: dict[str, CheckStatus] = {"database": database, "object_storage": object_storage}
+    checks: dict[str, CheckStatus] = {
+        "database": database,
+        "object_storage": object_storage,
+        "task_queue": queue,
+    }
     if all(result == "ok" for result in checks.values()):
         return ReadinessResponse(status="ready", checks=checks)
     body = ReadinessResponse(status="unavailable", checks=checks)

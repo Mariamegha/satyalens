@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 from app import __version__
 from app.core.config import Settings
 from app.main import create_app
-from tests.fakes import TEST_DB_PASSWORD, TEST_S3_SECRET, FakeSessionFactory, FakeStorage
+from tests.fakes import (
+    TEST_DB_PASSWORD,
+    TEST_S3_SECRET,
+    FakeSessionFactory,
+    FakeStorage,
+    FakeTaskQueue,
+)
 
 DB_SECRET_MESSAGE = 'password authentication failed for user "secret_admin" at db.internal'
 
@@ -60,7 +66,7 @@ def test_docs_disabled_in_production() -> None:
 
 # ---------------------------------------------------------------- liveness vs readiness
 
-ALL_OK = {"database": "ok", "object_storage": "ok"}
+ALL_OK = {"database": "ok", "object_storage": "ok", "task_queue": "ok"}
 
 
 def test_liveness_ignores_unreachable_dependencies(client: TestClient) -> None:
@@ -69,11 +75,15 @@ def test_liveness_ignores_unreachable_dependencies(client: TestClient) -> None:
 
 
 def _ready_client(
-    app: FastAPI, sessions: FakeSessionFactory, storage: FakeStorage
+    app: FastAPI,
+    sessions: FakeSessionFactory,
+    storage: FakeStorage,
+    queue: FakeTaskQueue | None = None,
 ) -> Iterator[TestClient]:
     with TestClient(app, raise_server_exceptions=False) as client:
         app.state.db_session_factory = sessions
         app.state.storage = storage
+        app.state.task_queue = queue or FakeTaskQueue()
         yield client
 
 
@@ -100,6 +110,13 @@ def ready_storage_error_client(app: FastAPI) -> Iterator[TestClient]:
     yield from _ready_client(app, FakeSessionFactory(), FakeStorage(fail_check=True))
 
 
+@pytest.fixture
+def ready_queue_error_client(app: FastAPI) -> Iterator[TestClient]:
+    yield from _ready_client(
+        app, FakeSessionFactory(), FakeStorage(), FakeTaskQueue(fail_check=True)
+    )
+
+
 def test_ready_when_all_dependencies_answer(ready_ok_client: TestClient, app: FastAPI) -> None:
     response = ready_ok_client.get("/health/ready")
 
@@ -119,7 +136,7 @@ def test_not_ready_when_database_errors(
     assert response.status_code == 503
     assert response.json() == {
         "status": "unavailable",
-        "checks": {"database": "unavailable", "object_storage": "ok"},
+        "checks": {"database": "unavailable", "object_storage": "ok", "task_queue": "ok"},
     }
     # The driver's message (user, host) reaches neither the client nor the logs.
     for leaked in ("secret_admin", "db.internal", "password authentication"):
@@ -142,19 +159,34 @@ def test_not_ready_when_storage_is_unavailable(ready_storage_error_client: TestC
     assert response.status_code == 503
     assert response.json() == {
         "status": "unavailable",
-        "checks": {"database": "ok", "object_storage": "unavailable"},
+        "checks": {"database": "ok", "object_storage": "unavailable", "task_queue": "ok"},
+    }
+
+
+def test_not_ready_when_task_queue_is_unavailable(ready_queue_error_client: TestClient) -> None:
+    response = ready_queue_error_client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "unavailable",
+        "checks": {"database": "ok", "object_storage": "ok", "task_queue": "unavailable"},
     }
 
 
 def test_not_ready_against_real_unreachable_dependencies(settings: Settings) -> None:
-    """No mocks: the real engine and S3 client try 127.0.0.1:1 and fail cleanly as 503."""
+    """No mocks: the real engine, S3 client and Celery publisher try 127.0.0.1:1 and
+    fail cleanly as 503."""
     with TestClient(create_app(settings)) as client:
         response = client.get("/health/ready")
 
     assert response.status_code == 503
     assert response.json() == {
         "status": "unavailable",
-        "checks": {"database": "unavailable", "object_storage": "unavailable"},
+        "checks": {
+            "database": "unavailable",
+            "object_storage": "unavailable",
+            "task_queue": "unavailable",
+        },
     }
     for leaked in (TEST_DB_PASSWORD, TEST_S3_SECRET, "127.0.0.1", "asyncpg", "Traceback"):
         assert leaked not in response.text

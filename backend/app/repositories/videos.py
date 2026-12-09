@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import VerificationRun, Video
@@ -14,6 +14,10 @@ from app.db.models import VerificationRun, Video
 class VideoRepository(Protocol):
     async def add_submission(self, video: Video, run: VerificationRun) -> None:
         """Persist a new video and its first run atomically (one transaction)."""
+        ...
+
+    async def delete_submission(self, video_id: uuid.UUID) -> None:
+        """Delete a video and (by ON DELETE CASCADE) its runs, in one transaction."""
         ...
 
     async def get_video(self, video_id: uuid.UUID) -> Video | None: ...
@@ -32,6 +36,14 @@ class SqlVideoRepository:
     async def add_submission(self, video: Video, run: VerificationRun) -> None:
         self.session.add_all([video, run])
         try:
+            await self.session.commit()
+        except BaseException:
+            await self.session.rollback()
+            raise
+
+    async def delete_submission(self, video_id: uuid.UUID) -> None:
+        try:
+            await self.session.execute(delete(Video).where(Video.id == video_id))
             await self.session.commit()
         except BaseException:
             await self.session.rollback()

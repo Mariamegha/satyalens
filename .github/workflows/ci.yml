@@ -1,0 +1,92 @@
+# Backend CI: the same lint, type-check and test commands used locally (see README).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  checks:
+    name: Lint, types, unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Mypy
+        run: |
+          mypy
+          mypy --explicit-package-bases tests
+      - name: Unit tests
+        run: pytest
+      - name: Pre-commit hooks
+        working-directory: .
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  integration:
+    name: Integration tests (Postgres + Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: satyalens
+          POSTGRES_PASSWORD: ci-only-password  # throwaway CI container, not a real secret
+          POSTGRES_DB: satyalens
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U satyalens -d satyalens"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      POSTGRES_USER: satyalens
+      POSTGRES_PASSWORD: ci-only-password
+      POSTGRES_DB: satyalens
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Migrations apply cleanly and match the models
+        run: |
+          alembic upgrade head
+          alembic check
+      # Object-storage and ffmpeg tests skip themselves here (no SILO service in CI).
+      - name: Integration tests
+        run: pytest -m integration -rs

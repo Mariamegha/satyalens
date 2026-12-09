@@ -5,7 +5,13 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
 
-from app.api.deps import MediaProberDep, SettingsDep, StorageDep, VideoRepositoryDep
+from app.api.deps import (
+    MediaProberDep,
+    SettingsDep,
+    StorageDep,
+    TaskQueueDep,
+    VideoRepositoryDep,
+)
 from app.core.errors import get_request_id
 from app.core.exceptions import NotFoundError
 from app.media.validation import supported_extensions
@@ -27,7 +33,7 @@ SUBMIT_ERRORS: dict[int | str, dict[str, Any]] = {
     415: _ERROR,  # unsupported extension / content type
     422: _ERROR,  # not a decodable video, too long, or missing `file` field
     500: _ERROR,  # database failure (uploaded object is cleaned up)
-    503: _ERROR,  # object storage or ffprobe unavailable
+    503: _ERROR,  # object storage, ffprobe or task queue unavailable
 }
 
 
@@ -49,13 +55,15 @@ async def submit_video(
     storage: StorageDep,
     repository: VideoRepositoryDep,
     prober: MediaProberDep,
+    task_queue: TaskQueueDep,
 ) -> VideoSubmissionResponse:
-    """Store the video and create its first (pending) verification run.
+    """Store the video, create its first (pending) verification run and queue it.
 
-    No analysis starts yet: the video stays `uploaded` and the run `pending`
-    until the processing pipeline (a later phase) picks them up.
+    Returns as soon as the background task is queued; it does not wait for it.
+    The video stays `uploaded` and the run `pending`: the processing pipeline
+    arrives in later phases.
     """
-    service = VideoSubmissionService(settings, storage, repository, prober)
+    service = VideoSubmissionService(settings, storage, repository, prober, task_queue)
     result = await service.submit(file, request_id=get_request_id(request))
     response.headers["Location"] = f"{request.url.path}/{result.video.id}"
     return VideoSubmissionResponse(

@@ -22,6 +22,7 @@ from tests.fakes import (
     WEBM_BYTES,
     FakeProber,
     FakeStorage,
+    FakeTaskQueue,
     FakeVideoRepository,
 )
 
@@ -35,11 +36,13 @@ class Harness:
         storage: FakeStorage,
         repo: FakeVideoRepository,
         prober: FakeProber | None,
+        queue: FakeTaskQueue,
     ) -> None:
         self.app = app
         self.storage = storage
         self.repo = repo
         self.prober = prober
+        self.queue = queue
 
 
 @contextmanager
@@ -49,18 +52,21 @@ def make_client(
     repo: FakeVideoRepository | None = None,
     prober: FakeProber | None = None,
     no_prober: bool = False,
+    queue: FakeTaskQueue | None = None,
 ) -> Iterator[tuple[TestClient, Harness]]:
     h = Harness(
         create_app(settings),
         storage or FakeStorage(),
         repo or FakeVideoRepository(),
         None if no_prober else (prober or FakeProber()),
+        queue or FakeTaskQueue(),
     )
     h.app.dependency_overrides[get_video_repository] = lambda: h.repo
     with TestClient(h.app, raise_server_exceptions=False) as client:
-        # After the lifespan ran: replace the real storage client and ffprobe.
+        # After the lifespan ran: replace the real storage client, ffprobe and queue.
         h.app.state.storage = h.storage
         h.app.state.media_prober = h.prober
+        h.app.state.task_queue = h.queue
         yield client, h
 
 
@@ -115,6 +121,8 @@ def test_submit_success(harness: tuple[TestClient, Harness]) -> None:
     assert key.startswith("videos/") and key.endswith(f"/{video_id}.mp4")
     assert video.storage_key == key
     assert h.storage.objects[key] == (MP4_BYTES, "video/mp4")
+    # Exactly one processing task, carrying only the ids.
+    assert h.queue.enqueued == [(video_id, run_id)]
     # ffprobe saw the full file, from a temporary copy that is gone afterwards.
     assert h.prober is not None
     (probed_path, probed_bytes) = h.prober.calls[0]
@@ -334,6 +342,96 @@ def test_database_failure_with_failed_cleanup_logs_orphan(
     (key,) = h.storage.objects
     assert getattr(orphan, "storage_key", None) == key  # in server logs only
     assert key not in response.text
+
+
+# ------------------------------------------------------------------ task queue
+
+
+def test_rejected_uploads_enqueue_nothing(harness: tuple[TestClient, Harness]) -> None:
+    client, h = harness
+    upload(client, b"")
+    upload(client, b"hello", "notes.txt", "text/plain")
+    assert h.queue.enqueued == []
+
+
+def test_storage_or_database_failure_enqueues_nothing(settings: Settings) -> None:
+    with make_client(settings, storage=FakeStorage(fail_upload=True)) as (client, h):
+        assert upload(client).status_code == 503
+        assert h.queue.enqueued == []
+    with make_client(settings, repo=FakeVideoRepository(fail_add=RuntimeError("db"))) as (
+        client,
+        h,
+    ):
+        assert upload(client).status_code == 500
+        assert h.queue.enqueued == []
+
+
+def test_enqueue_failure_undoes_the_whole_submission(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        make_client(settings, queue=FakeTaskQueue(fail_enqueue=True)) as (client, h),
+        caplog.at_level(logging.ERROR, logger="app.videos"),
+    ):
+        response = upload(client)
+        listing = client.get(URL).json()
+
+    assert_error(response, 503, "queue_unavailable")
+    # Nothing is left looking "pending" without a task: rows and object are gone.
+    assert h.repo.videos == {} and h.repo.runs == []
+    assert len(h.repo.deleted) == 1
+    assert h.storage.objects == {} and len(h.storage.deleted) == 1
+    assert listing["total"] == 0
+    assert "OperationalError" not in response.text  # internal error type stays in the log
+    assert any(getattr(r, "error_type", None) == "EnqueueError" for r in caplog.records)
+
+
+def test_enqueue_failure_with_failed_row_delete_keeps_row_and_object(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        make_client(
+            settings,
+            queue=FakeTaskQueue(fail_enqueue=True),
+            repo=FakeVideoRepository(fail_delete=RuntimeError("db down")),
+        ) as (client, h),
+        caplog.at_level(logging.ERROR, logger="app.videos"),
+    ):
+        response = upload(client)
+
+    assert_error(response, 503, "queue_unavailable")
+    # The row could not be removed, so its object must stay (no row without object).
+    (video,) = h.repo.videos.values()
+    assert video.storage_key in h.storage.objects and h.storage.deleted == []
+    stale = next(r for r in caplog.records if "re-queueing" in r.getMessage())
+    assert getattr(stale, "verification_run_id", None) == str(h.repo.runs[0].id)
+
+
+def test_enqueue_failure_with_failed_object_delete_logs_orphan(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        make_client(
+            settings,
+            queue=FakeTaskQueue(fail_enqueue=True),
+            storage=FakeStorage(fail_delete=True),
+        ) as (client, h),
+        caplog.at_level(logging.ERROR, logger="app.videos"),
+    ):
+        response = upload(client)
+
+    assert_error(response, 503, "queue_unavailable")
+    assert h.repo.videos == {}
+    assert any("orphaned" in r.getMessage() for r in caplog.records)
+
+
+def test_submit_does_not_wait_for_processing(harness: tuple[TestClient, Harness]) -> None:
+    client, h = harness
+    body = upload(client).json()
+    # The task was only queued: statuses are still the initial ones.
+    assert body["status"] == "uploaded" and body["verification_status"] == "pending"
+    detail = client.get(f"{URL}/{body['video_id']}").json()
+    assert detail["latest_verification_run"]["status"] == "pending"
 
 
 # ------------------------------------------------------------------ retrieval

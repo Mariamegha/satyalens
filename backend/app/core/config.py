@@ -10,6 +10,7 @@ database password) are held as `SecretStr`, which never shows its value in
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -74,6 +75,18 @@ class Settings(BaseSettings):
     s3_read_timeout: float = Field(default=60.0, gt=0)
     storage_ready_timeout: float = Field(default=3.0, gt=0)  # budget for /health/ready
 
+    # --- Redis / Celery (background jobs) ---
+    # The URLs are built from these parts, so a password is never hardcoded or logged.
+    redis_host: str = "localhost"
+    redis_port: int = Field(default=6379, ge=1, le=65535)
+    redis_password: SecretStr = SecretStr("")  # empty = no AUTH (local docker-compose)
+    celery_broker_db: int = Field(default=0, ge=0)
+    celery_result_db: int = Field(default=1, ge=0)
+    celery_result_expires: int = Field(default=86400, ge=60)  # seconds to keep task results
+    # Budget for publishing a task from the API; on expiry the upload is rolled back (503).
+    celery_publish_timeout: float = Field(default=3.0, gt=0)
+    task_queue_ready_timeout: float = Field(default=3.0, gt=0)  # budget for /health/ready
+
     # --- Video submission limits ---
     video_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)  # 200 MiB
     video_max_duration_seconds: float = Field(default=180.0, gt=0)  # project scope: <= 3 min
@@ -104,6 +117,20 @@ class Settings(BaseSettings):
             port=self.postgres_port,
             database=self.postgres_db,
         )
+
+    def redis_url(self, db: int) -> str:
+        """`redis://[:password@]host:port/db`. Contains the password: never log it."""
+        password = self.redis_password.get_secret_value()
+        auth = f":{quote(password, safe='')}@" if password else ""
+        return f"redis://{auth}{self.redis_host}:{self.redis_port}/{db}"
+
+    @property
+    def celery_broker_url(self) -> str:
+        return self.redis_url(self.celery_broker_db)
+
+    @property
+    def celery_result_backend(self) -> str:
+        return self.redis_url(self.celery_result_db)
 
 
 @lru_cache

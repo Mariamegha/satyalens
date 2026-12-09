@@ -58,6 +58,12 @@ class StorageUnavailableError(AppError):
     message = "The video could not be stored right now. Please try again later."
 
 
+class QueueUnavailableError(AppError):
+    status_code = 503
+    code = "queue_unavailable"
+    message = "The video could not be queued for processing. Please try again later."
+
+
 class SubmissionPersistenceError(AppError):
     status_code = 500
     code = "submission_failed"

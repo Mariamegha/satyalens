@@ -10,6 +10,7 @@ from typing import Any, BinaryIO
 
 from app.db.models import RunStatus, VerificationRun, Video, VideoStatus
 from app.media.probe import ProbeResult
+from app.services.task_queue import EnqueueError
 from app.storage.object_storage import StorageError
 
 # Secrets used in test settings; tests assert they never leak into responses or logs.
@@ -98,10 +99,16 @@ class FakeStorage:
 class FakeVideoRepository:
     """In-memory VideoRepository that fills in what PostgreSQL would (ids, timestamps)."""
 
-    def __init__(self, fail_add: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        fail_add: BaseException | None = None,
+        fail_delete: BaseException | None = None,
+    ) -> None:
         self.videos: dict[uuid.UUID, Video] = {}
         self.runs: list[VerificationRun] = []
         self.fail_add = fail_add
+        self.fail_delete = fail_delete
+        self.deleted: list[uuid.UUID] = []
 
     async def add_submission(self, video: Video, run: VerificationRun) -> None:
         if self.fail_add is not None:
@@ -113,6 +120,13 @@ class FakeVideoRepository:
         run.created_at = now
         self.videos[video.id] = video
         self.runs.append(run)
+
+    async def delete_submission(self, video_id: uuid.UUID) -> None:
+        if self.fail_delete is not None:
+            raise self.fail_delete
+        self.videos.pop(video_id, None)
+        self.runs = [r for r in self.runs if r.video_id != video_id]  # ON DELETE CASCADE
+        self.deleted.append(video_id)
 
     def seed_video(self, created_at: datetime, **overrides: Any) -> Video:
         values: dict[str, Any] = {
@@ -162,3 +176,24 @@ class FakeProber:
         if self.error is not None:
             raise self.error
         return ProbeResult(duration_seconds=self.duration, format_name="mov,mp4,m4a,3gp,3g2,mj2")
+
+
+class FakeTaskQueue:
+    """TaskQueue stand-in: records published tasks instead of talking to Redis."""
+
+    def __init__(self, fail_enqueue: bool = False, fail_check: bool = False) -> None:
+        self.enqueued: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.fail_enqueue = fail_enqueue
+        self.fail_check = fail_check
+
+    async def enqueue_video_processing(
+        self, video_id: uuid.UUID, verification_run_id: uuid.UUID
+    ) -> str:
+        if self.fail_enqueue:
+            raise EnqueueError("task queue publish failed (OperationalError)")
+        self.enqueued.append((video_id, verification_run_id))
+        return f"process-video-{verification_run_id}"
+
+    async def check(self) -> None:
+        if self.fail_check:
+            raise EnqueueError("task queue check failed (OperationalError)")
