@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError
 from app.api.deps import get_video_repository
 from app.core.config import Settings
 from app.core.exceptions import InvalidVideoError, MediaInspectionUnavailableError
+from app.db.models import VideoStatus
 from app.main import create_app
 from tests.fakes import (
     MP4_BYTES,
@@ -502,3 +503,47 @@ def test_list_invalid_pagination_is_422(
 ) -> None:
     client, _ = harness
     assert_error(client.get(URL, params=params), 422, "validation_error")
+
+
+# ------------------------------------------------------------------ media metadata (F1.1)
+
+
+def test_detail_media_is_null_until_inspected(harness: tuple[TestClient, Harness]) -> None:
+    client, h = harness
+    video = h.repo.seed_video(datetime(2026, 12, 1, tzinfo=UTC))
+    body = client.get(f"{URL}/{video.id}").json()
+    assert body["media"] is None
+    assert body["latest_verification_run"]["summary"] is None
+
+
+def test_detail_includes_inspected_media(harness: tuple[TestClient, Harness]) -> None:
+    client, h = harness
+    inspected_at = datetime(2026, 12, 2, tzinfo=UTC)
+    video = h.repo.seed_video(
+        datetime(2026, 12, 1, tzinfo=UTC),
+        container_format="matroska,webm",
+        width=160,
+        height=120,
+        video_codec="vp9",
+        frame_rate=29.97,
+        has_audio=False,
+        audio_codec=None,
+        media_inspected_at=inspected_at,
+        status=VideoStatus.PROCESSING,
+    )
+
+    body = client.get(f"{URL}/{video.id}").json()
+
+    assert body["status"] == "processing"
+    assert body["media"] == {
+        "container_format": "matroska,webm",
+        "width": 160,
+        "height": 120,
+        "video_codec": "vp9",
+        "frame_rate": 29.97,
+        "has_audio": False,
+        "audio_codec": None,
+        "inspected_at": "2026-12-02T00:00:00Z",
+    }
+    # The list stays compact: no media block there.
+    assert "media" not in client.get(URL).json()["items"][0]

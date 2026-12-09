@@ -1,16 +1,17 @@
-"""ffprobe wrapper: confirms a file decodes as video and measures its duration.
+"""ffprobe wrapper: confirms a file decodes as video and reads its metadata.
+
+Used twice with the same parsing and validation (app/media/metadata.py): by the
+API on upload, and by the worker on the stored object (the authoritative check).
 
 ffprobe runs in a worker thread via `subprocess.run`, not an asyncio subprocess:
 asyncio subprocesses are unavailable on Windows' selector event loop (used by
-`uvicorn --reload`), and a thread works on every platform.
+`uvicorn --reload`), and a thread works on every platform. It is given a fixed
+argument list (no shell) and only a local file path.
 """
 
-import json
 import logging
-import math
 import shutil
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -18,18 +19,20 @@ import anyio
 
 from app.core.config import Settings
 from app.core.exceptions import InvalidVideoError, MediaInspectionUnavailableError
+from app.media.metadata import (
+    FFPROBE_SHOW_ENTRIES,
+    UNREADABLE,
+    MediaMetadata,
+    parse_ffprobe_output,
+)
 
 logger = logging.getLogger("app.media")
 
-
-@dataclass(frozen=True)
-class ProbeResult:
-    duration_seconds: float | None  # None when the container does not report one
-    format_name: str
+__all__ = ["FfprobeProber", "MediaProber", "build_prober", "parse_ffprobe_output"]
 
 
 class MediaProber(Protocol):
-    async def probe(self, path: Path) -> ProbeResult: ...
+    async def probe(self, path: Path) -> MediaMetadata: ...
 
 
 class FfprobeProber:
@@ -37,16 +40,16 @@ class FfprobeProber:
         self.executable = executable
         self.timeout = timeout
 
-    async def probe(self, path: Path) -> ProbeResult:
+    async def probe(self, path: Path) -> MediaMetadata:
         return await anyio.to_thread.run_sync(self._probe_sync, path)
 
-    def _probe_sync(self, path: Path) -> ProbeResult:
+    def _probe_sync(self, path: Path) -> MediaMetadata:
         command = [
             self.executable,
             "-v",
             "error",
             "-show_entries",
-            "format=duration,format_name:stream=codec_type",
+            FFPROBE_SHOW_ENTRIES,
             "-of",
             "json",
             str(path),
@@ -65,29 +68,8 @@ class FfprobeProber:
             raise MediaInspectionUnavailableError() from exc
 
         if completed.returncode != 0:
-            raise InvalidVideoError("The file could not be read as a video.")
+            raise InvalidVideoError(UNREADABLE)  # stderr may echo file contents: not kept
         return parse_ffprobe_output(completed.stdout)
-
-
-def parse_ffprobe_output(raw: bytes) -> ProbeResult:
-    try:
-        data = json.loads(raw or b"{}")
-    except ValueError as exc:
-        raise InvalidVideoError("The file could not be read as a video.") from exc
-
-    streams = data.get("streams") or []
-    if not any(stream.get("codec_type") == "video" for stream in streams):
-        raise InvalidVideoError("The file contains no video stream.")
-
-    fmt = data.get("format") or {}
-    duration: float | None = None
-    try:
-        duration = float(str(fmt.get("duration")))
-    except ValueError:
-        duration = None  # e.g. "N/A" for some live-recorded WebM files
-    if duration is not None and (not math.isfinite(duration) or duration < 0):
-        duration = None
-    return ProbeResult(duration_seconds=duration, format_name=str(fmt.get("format_name", "")))
 
 
 def build_prober(settings: Settings) -> MediaProber | None:

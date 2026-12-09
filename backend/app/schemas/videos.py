@@ -20,6 +20,9 @@ class VerificationRunSummary(_FromORM):
     created_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+    summary: str | None = Field(
+        description="Outcome in plain words, e.g. why processing failed. Never internal details."
+    )
 
 
 class VideoSubmissionResponse(BaseModel):
@@ -42,8 +45,24 @@ class VideoSummary(_FromORM):
     created_at: datetime
 
 
+class VideoMedia(BaseModel):
+    """Technical metadata from inspecting the stored video (no container tags)."""
+
+    container_format: str | None
+    width: int
+    height: int
+    video_codec: str | None
+    frame_rate: float | None
+    has_audio: bool
+    audio_codec: str | None
+    inspected_at: datetime
+
+
 class VideoDetail(VideoSummary):
     updated_at: datetime
+    media: VideoMedia | None = Field(
+        description="Null until the worker has inspected the stored video."
+    )
     latest_verification_run: VerificationRunSummary | None
 
 

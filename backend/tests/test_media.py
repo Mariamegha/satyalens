@@ -77,23 +77,17 @@ def test_validate_upload_rejections() -> None:
 
 
 def _ffprobe_json(duration: object = "12.5", codec: str = "video") -> bytes:
+    stream = {"codec_type": codec, "codec_name": "h264", "width": 64, "height": 48}
     return json.dumps(
-        {"streams": [{"codec_type": codec}], "format": {"duration": duration, "format_name": "x"}}
+        {"streams": [stream], "format": {"duration": duration, "format_name": "x"}}
     ).encode()
 
 
-def test_parse_ffprobe_output() -> None:
+def test_probe_module_reexports_shared_parser() -> None:
+    # Upload-time and worker-time inspection share one parser (app/media/metadata.py).
     assert parse_ffprobe_output(_ffprobe_json()).duration_seconds == 12.5
-    assert parse_ffprobe_output(_ffprobe_json("N/A")).duration_seconds is None
-    assert parse_ffprobe_output(_ffprobe_json(None)).duration_seconds is None
-    assert parse_ffprobe_output(_ffprobe_json("nan")).duration_seconds is None
-
-
-def test_parse_ffprobe_output_requires_video_stream() -> None:
     with pytest.raises(InvalidVideoError):
         parse_ffprobe_output(_ffprobe_json(codec="audio"))
-    with pytest.raises(InvalidVideoError):
-        parse_ffprobe_output(b"not json")
 
 
 def _fake_run(result: Any) -> Any:

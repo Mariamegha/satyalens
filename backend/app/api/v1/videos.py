@@ -14,10 +14,12 @@ from app.api.deps import (
 )
 from app.core.errors import get_request_id
 from app.core.exceptions import NotFoundError
+from app.db.models import Video
 from app.media.validation import supported_extensions
 from app.schemas.videos import (
     VerificationRunSummary,
     VideoDetail,
+    VideoMedia,
     VideoPage,
     VideoSubmissionResponse,
     VideoSummary,
@@ -105,7 +107,28 @@ async def get_video(video_id: uuid.UUID, repository: VideoRepositoryDep) -> Vide
     return VideoDetail(
         **summary.model_dump(),
         updated_at=video.updated_at,
+        media=_media(video),
         latest_verification_run=(
             VerificationRunSummary.model_validate(latest_run) if latest_run else None
         ),
+    )
+
+
+def _media(video: Video) -> VideoMedia | None:
+    if (
+        video.media_inspected_at is None
+        or video.width is None
+        or video.height is None
+        or video.has_audio is None
+    ):
+        return None
+    return VideoMedia(
+        container_format=video.container_format,
+        width=video.width,
+        height=video.height,
+        video_codec=video.video_codec,
+        frame_rate=video.frame_rate,
+        has_audio=video.has_audio,
+        audio_codec=video.audio_codec,
+        inspected_at=video.media_inspected_at,
     )

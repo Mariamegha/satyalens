@@ -1,7 +1,10 @@
-"""Celery app, task and publisher: no Redis or PostgreSQL needed.
+"""Celery app, task and publisher: no Redis, PostgreSQL, storage or ffprobe needed.
 
-Tasks run eagerly (`Task.apply`): in this process, without a broker. The database
-lookup the task performs is replaced by an in-memory fake.
+Tasks run eagerly (`Task.apply`): in this process, without a broker. The task's
+database/storage/ffprobe work (`run_ingestion`) and its give-up hook
+(`mark_abandoned`) are replaced by in-memory fakes; the ingestion logic itself is
+tested in test_media_ingestion.py and against real services in the integration
+tests.
 """
 
 import uuid
@@ -14,43 +17,54 @@ from pydantic import SecretStr
 from sqlalchemy.exc import OperationalError
 
 from app.core.config import Settings
-from app.db.models import RunStatus
+from app.core.exceptions import MediaInspectionUnavailableError
 from app.services.task_queue import CeleryTaskQueue, EnqueueError
+from app.storage.object_storage import StorageError
 from app.worker import tasks
 from app.worker.celery_app import create_celery_app
+from app.worker.ingestion import IngestionOutcome, IngestionResult
 from app.worker.names import DEFAULT_QUEUE, PROCESS_VIDEO_TASK, process_video_task_id
 
 VIDEO_ID = str(uuid.uuid4())
 RUN_ID = str(uuid.uuid4())
 
 
-class FakeLookup:
-    """Replaces tasks.lookup_run_status; fails `fail_times` times first."""
+class FakeIngestion:
+    """Replaces tasks.run_ingestion; raises `error` for the first `fail_times` calls."""
 
     def __init__(
         self,
-        status: RunStatus | None = RunStatus.PENDING,
+        outcome: IngestionOutcome = "inspected",
+        error_code: str | None = None,
         fail_times: int = 0,
         error: Exception | None = None,
     ) -> None:
-        self.status = status
+        self.outcome = outcome
+        self.error_code = error_code
         self.fail_times = fail_times
         self.error = error or OperationalError("SELECT", {}, Exception("password=hunter2"))
         self.calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.abandoned: list[tuple[uuid.UUID, uuid.UUID, str, str]] = []
 
     async def __call__(
-        self, settings: Settings, video_id: uuid.UUID, run_id: uuid.UUID
-    ) -> RunStatus | None:
+        self, video_id: uuid.UUID, run_id: uuid.UUID, log_ctx: dict[str, object]
+    ) -> IngestionResult:
         self.calls.append((video_id, run_id))
         if len(self.calls) <= self.fail_times:
             raise self.error
-        return self.status
+        return IngestionResult(self.outcome, error_code=self.error_code)
+
+    async def abandon(
+        self, video_id: uuid.UUID, run_id: uuid.UUID, error_type: str, message: str
+    ) -> None:
+        self.abandoned.append((video_id, run_id, error_type, message))
 
 
 @pytest.fixture
-def lookup(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Iterator[FakeLookup]:
-    fake = FakeLookup()
-    monkeypatch.setattr(tasks, "lookup_run_status", fake)
+def ingestion(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Iterator[FakeIngestion]:
+    fake = FakeIngestion()
+    monkeypatch.setattr(tasks, "run_ingestion", fake)
+    monkeypatch.setattr(tasks, "mark_abandoned", fake.abandon)
     monkeypatch.setattr(tasks, "get_settings", lambda: settings)  # never read the real .env
     # Eager retries would otherwise sleep through the exponential backoff.
     monkeypatch.setattr(tasks.process_video, "retry_backoff", False)
@@ -120,79 +134,110 @@ def test_redis_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> Non
 # ------------------------------------------------------------------ task behaviour
 
 
-def test_task_accepts_pending_run_without_changing_anything(lookup: FakeLookup) -> None:
+def test_task_success_returns_outcome_with_ids_only(ingestion: FakeIngestion) -> None:
     result = run_task(VIDEO_ID, RUN_ID)
 
     assert result.successful()
     assert result.get() == {
-        "outcome": "accepted",
+        "outcome": "inspected",
         "video_id": VIDEO_ID,
         "verification_run_id": RUN_ID,
     }
-    assert lookup.calls == [(uuid.UUID(VIDEO_ID), uuid.UUID(RUN_ID))]
+    assert ingestion.calls == [(uuid.UUID(VIDEO_ID), uuid.UUID(RUN_ID))]
+    assert ingestion.abandoned == []
 
 
-def test_task_is_idempotent(lookup: FakeLookup) -> None:
+def test_rejected_video_is_a_successful_task_with_error_code(ingestion: FakeIngestion) -> None:
+    # The task did its job (it judged the video); no retry, no traceback.
+    ingestion.outcome, ingestion.error_code = "rejected", "invalid_video"
+    result = run_task(VIDEO_ID, RUN_ID)
+
+    assert result.successful()
+    assert result.get()["outcome"] == "rejected"
+    assert result.get()["error_code"] == "invalid_video"
+    assert len(ingestion.calls) == 1 and ingestion.abandoned == []
+
+
+@pytest.mark.parametrize("outcome", ["already_inspected", "already_finished", "not_found"])
+def test_repeat_deliveries_are_no_ops(ingestion: FakeIngestion, outcome: IngestionOutcome) -> None:
+    ingestion.outcome = outcome
     first = run_task(VIDEO_ID, RUN_ID).get()
     second = run_task(VIDEO_ID, RUN_ID).get()
-    assert first == second  # read-only: re-running has the same effect
-
-
-@pytest.mark.parametrize("status", [RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED])
-def test_task_skips_finished_runs(lookup: FakeLookup, status: RunStatus) -> None:
-    lookup.status = status
-    assert run_task(VIDEO_ID, RUN_ID).get()["outcome"] == "already_finished"
-
-
-def test_task_handles_missing_run_without_retrying(lookup: FakeLookup) -> None:
-    lookup.status = None
-    result = run_task(VIDEO_ID, RUN_ID)
-    assert result.get()["outcome"] == "not_found"
-    assert len(lookup.calls) == 1
+    assert first == second and first["outcome"] == outcome
 
 
 @pytest.mark.parametrize(
     ("video_id", "run_id"), [("nope", RUN_ID), (VIDEO_ID, "12"), (None, RUN_ID)]
 )
-def test_task_rejects_invalid_ids_without_db_or_retry(
-    lookup: FakeLookup, video_id: Any, run_id: Any
+def test_task_rejects_invalid_ids_without_work_or_retry(
+    ingestion: FakeIngestion, video_id: Any, run_id: Any
 ) -> None:
     assert run_task(video_id, run_id).get()["outcome"] == "invalid_arguments"
-    assert lookup.calls == []
+    assert ingestion.calls == [] and ingestion.abandoned == []
 
 
-def test_task_retries_transient_database_errors(lookup: FakeLookup) -> None:
-    lookup.fail_times = 2
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationalError("SELECT", {}, Exception("password=hunter2")),
+        StorageError("object storage download failed (EndpointConnectionError)"),
+        MediaInspectionUnavailableError(),
+        ConnectionResetError(),
+    ],
+)
+def test_task_retries_transient_errors(ingestion: FakeIngestion, error: Exception) -> None:
+    ingestion.fail_times, ingestion.error = 2, error
     result = run_task(VIDEO_ID, RUN_ID)
 
     assert result.successful()
-    assert result.get()["outcome"] == "accepted"
-    assert len(lookup.calls) == 3
+    assert result.get()["outcome"] == "inspected"
+    assert len(ingestion.calls) == 3
+    assert ingestion.abandoned == []
 
 
-def test_task_gives_up_after_max_retries(lookup: FakeLookup) -> None:
-    lookup.fail_times = 100
+def test_task_gives_up_after_max_retries_and_closes_the_run(ingestion: FakeIngestion) -> None:
+    ingestion.fail_times = 100
     result = run_task(VIDEO_ID, RUN_ID)
 
     assert result.failed()
     assert isinstance(result.result, tasks.TransientTaskError)
     assert "hunter2" not in str(result.result) and "hunter2" not in str(result.traceback)
-    assert len(lookup.calls) == tasks.MAX_RETRIES + 1
+    assert len(ingestion.calls) == tasks.MAX_RETRIES + 1
+    ((vid, rid, error_type, message),) = ingestion.abandoned
+    assert (str(vid), str(rid)) == (VIDEO_ID, RUN_ID)
+    assert error_type == "processing_unavailable" and message == tasks.ABANDONED_MESSAGE
 
 
-def test_task_does_not_retry_unexpected_errors(lookup: FakeLookup) -> None:
-    lookup.fail_times = 100
-    lookup.error = ValueError("bug")
+def test_task_does_not_retry_unexpected_errors_but_closes_the_run(
+    ingestion: FakeIngestion,
+) -> None:
+    ingestion.fail_times, ingestion.error = 100, ValueError("bug")
     result = run_task(VIDEO_ID, RUN_ID)
 
     assert result.failed()
-    assert len(lookup.calls) == 1
+    assert len(ingestion.calls) == 1
+    assert [a[2] for a in ingestion.abandoned] == ["internal_error"]
 
 
-def test_task_logs_do_not_contain_database_error_details(
-    lookup: FakeLookup, caplog: pytest.LogCaptureFixture
+def test_give_up_hook_survives_database_outage(
+    ingestion: FakeIngestion, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    lookup.fail_times = 1
+    async def broken(*args: Any) -> None:
+        raise ConnectionRefusedError("db.internal refused")
+
+    monkeypatch.setattr(tasks, "mark_abandoned", broken)
+    ingestion.fail_times, ingestion.error = 100, ValueError("bug")
+    with caplog.at_level("ERROR", logger="app.worker"):
+        result = run_task(VIDEO_ID, RUN_ID)
+    assert result.failed()
+    assert "could not mark the run failed" in caplog.text
+    assert "db.internal" not in caplog.text
+
+
+def test_task_logs_do_not_contain_error_details(
+    ingestion: FakeIngestion, caplog: pytest.LogCaptureFixture
+) -> None:
+    ingestion.fail_times = 1
     # All loggers, including Celery's own retry/failure logging (celery.app.trace).
     with caplog.at_level("INFO"):
         run_task(VIDEO_ID, RUN_ID)

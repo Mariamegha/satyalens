@@ -1,46 +1,64 @@
 """Celery tasks.
 
-`process_video` is the entry point of the verification pipeline. In this phase it
-is a deliberately small placeholder: it checks that the verification run exists,
-logs, and returns. Media processing (audio, frames, ASR, OCR, ...) arrives in
-later phases, so it changes no statuses: the video stays `uploaded` and the run
-`pending`.
+`process_video` is the entry point of the verification pipeline. Its first (and,
+in F1.1, only) step is media ingestion: inspect the stored video with ffprobe,
+validate it and store its metadata (see app/worker/ingestion.py). Later phases
+add audio, frames, ASR, OCR and verification after it.
 
-Retry safety: the task only reads the database and never creates verification
-runs (the API creates exactly one per submission and passes its id), so running
-it twice, or after a redelivery, has the same effect as running it once.
+Retry safety:
+- Only ids travel through Redis; the worker reads the video from object storage
+  into a private temp dir that is always removed.
+- The task never creates verification runs (the API creates exactly one per
+  submission). Metadata is stored by UPDATE on the video, and a video that was
+  already inspected is skipped, so redeliveries and retries never duplicate
+  results. Each attempt is logged as its own `agent_runs` row (ADR 0002).
+- Transient errors (database, storage, ffprobe unavailable) are retried with
+  backoff. When retries run out, or on an unexpected error, `on_failure` marks
+  the run and video FAILED so nothing stays "running" forever.
 """
 
 import asyncio
+import functools
 import logging
 import uuid
-from typing import Any, Literal, TypedDict
+from dataclasses import dataclass
+from typing import Any, Literal, NotRequired, TypedDict
 
 from celery import Task, shared_task
-from sqlalchemy import select
 from sqlalchemy.exc import InterfaceError, OperationalError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, get_settings
-from app.db.models import RunStatus, VerificationRun
+from app.media.probe import MediaProber, build_prober
+from app.repositories.processing import SqlProcessingRepository
+from app.services.media_inspection import MediaInspectionService
+from app.storage.object_storage import ObjectStorage, S3ObjectStorage
+from app.worker.ingestion import (
+    TRANSIENT_MEDIA_ERRORS,
+    IngestionOutcome,
+    IngestionResult,
+    ingest_video,
+    transient_error_type,
+)
 from app.worker.names import PROCESS_VIDEO_TASK
 
 logger = logging.getLogger("app.worker")
 
-Outcome = Literal["accepted", "already_finished", "not_found", "invalid_arguments"]
-TERMINAL_RUN_STATUSES = frozenset({RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED})
+Outcome = IngestionOutcome | Literal["invalid_arguments"]
 
-# Transient failures worth retrying (database/network unavailable). Anything else
-# is a bug or bad data: retrying would only repeat it.
+# Transient failures worth retrying (database/network/storage/ffprobe unavailable).
+# Anything else is a bug or bad data: retrying would only repeat it.
 RETRYABLE_ERRORS: tuple[type[Exception], ...] = (
     OperationalError,
     InterfaceError,
     ConnectionError,
     TimeoutError,
     OSError,
+    *TRANSIENT_MEDIA_ERRORS,
 )
 MAX_RETRIES = 5
+ABANDONED_MESSAGE = "Processing could not be completed. Please submit the video again."
 
 
 class TransientTaskError(Exception):
@@ -57,17 +75,29 @@ class ProcessVideoResult(TypedDict):
     outcome: Outcome
     video_id: str
     verification_run_id: str
+    error_code: NotRequired[str]
 
 
-async def lookup_run_status(
-    settings: Settings, video_id: uuid.UUID, run_id: uuid.UUID
-) -> RunStatus | None:
-    """Status of the run, or None if it does not exist for this video.
+@dataclass(frozen=True)
+class WorkerDependencies:
+    storage: ObjectStorage
+    prober: MediaProber | None
 
-    A fresh NullPool engine per call: each task runs its own event loop
-    (`asyncio.run`), and pooled asyncpg connections cannot cross event loops.
-    """
-    engine = create_async_engine(
+
+@functools.cache
+def get_worker_dependencies() -> WorkerDependencies:
+    """Built once per worker process (no connection is opened here)."""
+    settings = get_settings()
+    prober = build_prober(settings)
+    if prober is None:
+        logger.error("ffprobe not found on this worker; media inspection will fail")
+    return WorkerDependencies(S3ObjectStorage.from_settings(settings), prober)
+
+
+def create_worker_engine(settings: Settings) -> AsyncEngine:
+    """A fresh NullPool engine per task: each task runs its own event loop
+    (`asyncio.run`), and pooled asyncpg connections cannot cross event loops."""
+    return create_async_engine(
         settings.database_url,
         poolclass=NullPool,
         hide_parameters=True,
@@ -76,20 +106,80 @@ async def lookup_run_status(
             "server_settings": {"application_name": "satyalens-worker"},
         },
     )
+
+
+async def run_ingestion(
+    video_id: uuid.UUID, run_id: uuid.UUID, log_ctx: dict[str, object]
+) -> IngestionResult:
+    settings = get_settings()
+    deps = get_worker_dependencies()
+    engine = create_worker_engine(settings)
     try:
-        async with engine.connect() as conn:
-            status = await conn.scalar(
-                select(VerificationRun.status).where(
-                    VerificationRun.id == run_id, VerificationRun.video_id == video_id
-                )
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            return await ingest_video(
+                video_id,
+                run_id,
+                repository=SqlProcessingRepository(session),
+                inspector=MediaInspectionService(settings, deps.storage, deps.prober),
+                log_ctx=log_ctx,
             )
     finally:
         await engine.dispose()
-    return RunStatus(status) if status is not None else None
+
+
+async def mark_abandoned(
+    video_id: uuid.UUID, run_id: uuid.UUID, error_type: str, message: str
+) -> None:
+    engine = create_worker_engine(get_settings())
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            await SqlProcessingRepository(session).record_processing_abandoned(
+                video_id, run_id, error_type, message
+            )
+    finally:
+        await engine.dispose()
+
+
+def _parse_ids(video_id: Any, run_id: Any) -> tuple[uuid.UUID, uuid.UUID] | None:
+    try:
+        return uuid.UUID(video_id), uuid.UUID(run_id)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+class ProcessVideoTask(Task[Any, Any]):
+    def on_failure(
+        self,
+        exc: Exception,
+        task_id: str,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        einfo: Any,
+    ) -> None:
+        """Retries exhausted or unexpected error: close the run as FAILED."""
+        ids = _parse_ids(*args[:2]) if len(args) >= 2 else None
+        if ids is None:
+            return
+        error_type = (
+            "processing_unavailable" if isinstance(exc, TransientTaskError) else "internal_error"
+        )
+        log_ctx = {"task_id": task_id, "video_id": str(ids[0]), "verification_run_id": str(ids[1])}
+        try:
+            asyncio.run(mark_abandoned(ids[0], ids[1], error_type, ABANDONED_MESSAGE))
+            logger.error(
+                "process_video gave up; run marked failed",
+                extra={**log_ctx, "error_type": error_type},
+            )
+        except Exception as mark_exc:
+            logger.error(
+                "process_video gave up and could not mark the run failed",
+                extra={**log_ctx, "error_type": type(mark_exc).__name__},
+            )
 
 
 @shared_task(
     bind=True,
+    base=ProcessVideoTask,
     name=PROCESS_VIDEO_TASK,
     autoretry_for=(TransientTaskError,),
     max_retries=MAX_RETRIES,
@@ -100,50 +190,43 @@ async def lookup_run_status(
     reject_on_worker_lost=True,
 )
 def process_video(
-    self: Task[Any, Any], video_id: str, verification_run_id: str
+    self: ProcessVideoTask, video_id: str, verification_run_id: str
 ) -> ProcessVideoResult:
-    log_ctx = {
+    log_ctx: dict[str, object] = {
         "task_id": self.request.id,
         "attempt": self.request.retries + 1,
         "video_id": video_id,
         "verification_run_id": verification_run_id,
     }
-    try:
-        vid = uuid.UUID(video_id)
-        rid = uuid.UUID(verification_run_id)
-    except (ValueError, TypeError, AttributeError):
+    ids = _parse_ids(video_id, verification_run_id)
+    if ids is None:
         logger.error("process_video called with invalid ids; not retrying", extra=log_ctx)
         return _result("invalid_arguments", video_id, verification_run_id)
 
     try:
-        status = asyncio.run(lookup_run_status(get_settings(), vid, rid))
+        result = asyncio.run(run_ingestion(ids[0], ids[1], log_ctx))
     except RETRYABLE_ERRORS as exc:
+        error_type = transient_error_type(exc)
         logger.warning(
-            "process_video: database unavailable; will retry",
-            extra={**log_ctx, "error_type": type(exc).__name__},
+            "process_video: temporary failure; will retry",
+            extra={**log_ctx, "error_type": error_type},
         )
         # `from None`: the original message must not reach Celery's logs or results.
         # autoretry_for schedules the retry with backoff.
-        raise TransientTaskError(f"database unavailable ({type(exc).__name__})") from None
+        raise TransientTaskError(f"temporary failure ({error_type})") from None
 
-    if status is None:
-        # e.g. the API rolled the submission back after an ambiguous publish failure.
-        logger.warning("process_video: verification run not found; nothing to do", extra=log_ctx)
-        return _result("not_found", video_id, verification_run_id)
-    if status in TERMINAL_RUN_STATUSES:
-        logger.info(
-            "process_video: run already finished; skipping",
-            extra={**log_ctx, "run_status": status.value},
-        )
-        return _result("already_finished", video_id, verification_run_id)
-
-    # Placeholder: the processing pipeline is implemented in later phases.
-    logger.info(
-        "process_video: accepted (placeholder; no processing yet)",
-        extra={**log_ctx, "run_status": status.value},
-    )
-    return _result("accepted", video_id, verification_run_id)
+    logger.info("process_video finished", extra={**log_ctx, "outcome": result.outcome})
+    return _result(result.outcome, video_id, verification_run_id, result.error_code)
 
 
-def _result(outcome: Outcome, video_id: str, run_id: str) -> ProcessVideoResult:
-    return {"outcome": outcome, "video_id": video_id, "verification_run_id": run_id}
+def _result(
+    outcome: Outcome, video_id: str, run_id: str, error_code: str | None = None
+) -> ProcessVideoResult:
+    result: ProcessVideoResult = {
+        "outcome": outcome,
+        "video_id": video_id,
+        "verification_run_id": run_id,
+    }
+    if error_code is not None:
+        result["error_code"] = error_code
+    return result

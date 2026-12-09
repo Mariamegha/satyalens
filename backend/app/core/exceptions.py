@@ -70,6 +70,22 @@ class SubmissionPersistenceError(AppError):
     message = "The video could not be saved. Please try again."
 
 
+class StoredVideoMissingError(AppError):
+    """Worker: the video's object is not in storage (deleted or never written)."""
+
+    status_code = 422
+    code = "stored_video_missing"
+    message = "The stored video could not be found."
+
+
+class StoredVideoMismatchError(AppError):
+    """Worker: the stored object's size differs from what was recorded at upload."""
+
+    status_code = 422
+    code = "stored_video_mismatch"
+    message = "The stored video does not match the uploaded file."
+
+
 class NotFoundError(AppError):
     status_code = 404
     code = "not_found"

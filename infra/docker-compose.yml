@@ -93,6 +93,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio:
+        condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-local}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -104,6 +106,15 @@ services:
       POSTGRES_PORT: "5432"
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      # Object storage: the worker downloads stored videos to inspect them.
+      S3_ENDPOINT_URL: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env}
+      MINIO_BUCKET: ${MINIO_BUCKET:-satyalens-media}
+      # Same limits as the API (defaults shown in .env.example).
+      VIDEO_MAX_BYTES: ${VIDEO_MAX_BYTES:-209715200}
+      VIDEO_MAX_DURATION_SECONDS: ${VIDEO_MAX_DURATION_SECONDS:-180}
+      FFPROBE_TIMEOUT: ${FFPROBE_TIMEOUT:-30}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.main inspect ping -d celery@$$HOSTNAME --timeout 5"]

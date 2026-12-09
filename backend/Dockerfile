@@ -10,6 +10,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# ffprobe (from ffmpeg) inspects uploaded videos in the worker.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install dependencies first so code changes do not invalidate this layer.
 COPY pyproject.toml ./
 RUN mkdir app && touch app/__init__.py \

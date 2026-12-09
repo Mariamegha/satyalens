@@ -45,14 +45,13 @@ from fastapi import UploadFile
 from app.core.config import Settings
 from app.core.exceptions import (
     EmptyFileError,
-    FileTooLargeError,
     MediaInspectionUnavailableError,
     QueueUnavailableError,
     StorageUnavailableError,
     SubmissionPersistenceError,
-    VideoTooLongError,
 )
 from app.db.models import RunStatus, VerificationRun, Video, VideoStatus
+from app.media.limits import ensure_duration_within_limit, ensure_size_within_limit
 from app.media.probe import MediaProber
 from app.media.validation import SNIFF_BYTES, ValidatedUpload, validate_upload
 from app.repositories.videos import VideoRepository
@@ -81,10 +80,6 @@ def _file_size(fileobj: BinaryIO) -> int:
     return size
 
 
-def _mebibytes(num_bytes: int) -> str:
-    return f"{num_bytes / (1024 * 1024):g} MiB"
-
-
 class VideoSubmissionService:
     def __init__(
         self,
@@ -108,10 +103,7 @@ class VideoSubmissionService:
         size = _file_size(fileobj)
         if size == 0:
             raise EmptyFileError()
-        if size > self.settings.video_max_bytes:
-            raise FileTooLargeError(
-                f"The video exceeds the {_mebibytes(self.settings.video_max_bytes)} size limit."
-            )
+        ensure_size_within_limit(size, self.settings)
 
         # 2. Format
         header = fileobj.read(SNIFF_BYTES)
@@ -120,11 +112,7 @@ class VideoSubmissionService:
 
         # 3. Decode check and duration
         duration = await self._probe_duration(fileobj, validated, log_ctx)
-        if duration is not None and duration > self.settings.video_max_duration_seconds:
-            raise VideoTooLongError(
-                f"The video is {duration:.0f} s long; the limit is "
-                f"{self.settings.video_max_duration_seconds:g} s."
-            )
+        ensure_duration_within_limit(duration, self.settings)
 
         # 4. Object storage
         video_id = uuid.uuid4()

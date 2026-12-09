@@ -39,7 +39,18 @@ EXPECTED_FKS = {
 
 # Columns that must be nullable; every other column must be NOT NULL.
 EXPECTED_NULLABLE = {
-    "videos": {"duration_seconds"},
+    "videos": {
+        "duration_seconds",
+        # F1.1 media metadata: NULL until the worker has inspected the stored video.
+        "container_format",
+        "width",
+        "height",
+        "video_codec",
+        "frame_rate",
+        "has_audio",
+        "audio_codec",
+        "media_inspected_at",
+    },
     "claims": {"normalized_text", "language"},
     "verification_runs": {"started_at", "completed_at", "verdict", "confidence", "summary"},
     "agent_runs": {"error_type", "error_message", "started_at", "completed_at"},
@@ -272,9 +283,21 @@ def alembic_config(output: io.StringIO | None = None) -> Config:
 
 def test_single_linear_migration_history() -> None:
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == ["0002"]
+    assert script.get_heads() == ["0003"]
     chain = [rev.revision for rev in script.walk_revisions()]
-    assert chain == ["0002", "0001"]
+    assert chain == ["0003", "0002", "0001"]
+
+
+def test_video_media_constraints() -> None:
+    checks = {
+        str(con.name): str(con.sqltext)
+        for con in table("videos").constraints
+        if isinstance(con, sa.CheckConstraint)
+    }
+    assert checks["ck_videos_width_positive"] == "width IS NULL OR width > 0"
+    assert checks["ck_videos_height_positive"] == "height IS NULL OR height > 0"
+    assert checks["ck_videos_frame_rate_positive"] == "frame_rate IS NULL OR frame_rate > 0"
+    assert "media_inspected_at IS NULL" in checks["ck_videos_media_fields_set_when_inspected"]
 
 
 def test_offline_migration_sql_creates_every_model_table() -> None:

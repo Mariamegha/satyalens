@@ -9,6 +9,7 @@ loop free. Creating the client does not open a connection.
 """
 
 import logging
+from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
 import anyio
@@ -25,9 +26,20 @@ class StorageError(Exception):
     """Storage operation failed. The message never includes credentials."""
 
 
+class ObjectNotFoundError(StorageError):
+    """The requested key does not exist (permanent: retrying will not help)."""
+
+
 class ObjectStorage(Protocol):
     async def upload_file(self, key: str, fileobj: BinaryIO, content_type: str) -> None:
         """Upload `fileobj` (read from its current position) to `key`."""
+        ...
+
+    async def download_file(self, key: str, path: Path) -> None:
+        """Write the object at `key` to the local file `path`.
+
+        Raises ObjectNotFoundError if the key does not exist, StorageError otherwise.
+        """
         ...
 
     async def delete_object(self, key: str) -> None:
@@ -74,6 +86,12 @@ class S3ObjectStorage:
 
         await self._run("upload", _upload)
 
+    async def download_file(self, key: str, path: Path) -> None:
+        def _download() -> None:
+            self._client.download_file(self.bucket, key, str(path))
+
+        await self._run("download", _download)
+
     async def delete_object(self, key: str) -> None:
         await self._run("delete", lambda: self._client.delete_object(Bucket=self.bucket, Key=key))
 
@@ -89,6 +107,16 @@ class S3ObjectStorage:
     async def _run(self, operation: str, func: Any, abandon_on_cancel: bool = False) -> None:
         try:
             await anyio.to_thread.run_sync(func, abandon_on_cancel=abandon_on_cancel)
-        except (BotoCoreError, ClientError, OSError) as exc:
+        except ClientError as exc:
+            if _is_not_found(exc):
+                raise ObjectNotFoundError(f"object storage {operation}: object not found") from exc
+            raise StorageError(f"object storage {operation} failed ({type(exc).__name__})") from exc
+        except (BotoCoreError, OSError) as exc:
             # Error type only: botocore messages can include endpoints and bucket names.
             raise StorageError(f"object storage {operation} failed ({type(exc).__name__})") from exc
+
+
+def _is_not_found(exc: ClientError) -> bool:
+    error = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return error.get("Code") in {"404", "NoSuchKey", "NotFound"} or status == 404

@@ -205,14 +205,58 @@ and carry only ids, never video bytes.
 
 | Task | Arguments | What it does now |
 |---|---|---|
-| `satyalens.videos.process` | `video_id`, `verification_run_id` | Placeholder: checks the run exists, logs, returns `{"outcome": ...}`. Changes no statuses. |
+| `satyalens.videos.process` | `video_id`, `verification_run_id` | Media ingestion (F1.1): downloads the stored video, validates it with ffprobe, stores its metadata. Later phases add further steps. |
 
-Outcomes: `accepted` (run is pending/running), `already_finished` (run completed,
-failed or cancelled), `not_found` (no such run for that video, e.g. a rolled-back
-submission), `invalid_arguments` (ids are not UUIDs). The task only reads, never
-creates verification runs, so running it twice is harmless.
+### Media ingestion (F1.1)
 
-**Retries**: transient database/network errors are retried automatically up to 5
+1. **Claim** (one transaction, row locks): the run becomes `running`, the video
+   `processing`, and a new `agent_runs` row (`agent_name = media_inspection`,
+   next `attempt` number) is opened.
+2. **Download** the object into a private temp dir (`satyalens-media-*`), named
+   `video.<ext>` (never the user's file name). The directory is removed in every
+   case, including failures.
+3. **Validate**: the size limit and the size recorded at upload (`stored_video_mismatch`
+   otherwise), then ffprobe: readable, has a real video stream (cover art does not
+   count), valid dimensions, duration limit. Container tags (titles, devices,
+   locations) are never read.
+4. **Record** on success: the metadata below goes on the `videos` row; the attempt
+   is `succeeded`. The run stays `running` and the video `processing` for the next
+   steps.
+
+Stored on `videos` (migration `0003`, all nullable until inspected), and returned as
+`media` by `GET /api/v1/videos/{id}`:
+
+| Column | Example | Notes |
+|---|---|---|
+| `container_format` | `mov,mp4,m4a,3gp,3g2,mj2` | ffprobe's demuxer name |
+| `duration_seconds` | `12.48` | existing column; refreshed from the stored file (kept if unknown) |
+| `width`, `height` | `1280`, `720` | required; 1..16384 |
+| `video_codec` | `h264` | |
+| `frame_rate` | `29.97` | `null` if unknown or implausible |
+| `has_audio`, `audio_codec` | `true`, `aac` | videos without audio are fine |
+| `media_inspected_at` | timestamp | set once; marks the step done |
+
+| Outcome | When | Effect |
+|---|---|---|
+| `inspected` | metadata stored | run continues |
+| `rejected` (+ `error_code`) | `invalid_video`, `video_too_long`, `file_too_large`, `stored_video_missing`, `stored_video_mismatch` | attempt, run and video `failed`; run `summary` holds the safe reason; not retried |
+| `already_inspected` | metadata was already stored | nothing (redelivery) |
+| `already_finished` | run completed, failed or cancelled | nothing |
+| `not_found` | no such run for that video (e.g. a rolled-back submission) | nothing |
+| `invalid_arguments` | ids are not UUIDs | nothing |
+
+Retries and redeliveries never duplicate results: metadata is written by UPDATE,
+and a video that was already inspected is skipped. Each attempt keeps its own
+`agent_runs` row (ADR 0002). Storage, ffprobe or database outages are retried (the
+attempt row is marked `failed` with e.g. `storage_unavailable`); when retries run out,
+or on an unexpected error, the run and video are marked `failed` with
+"Processing could not be completed. Please submit the video again." See
+[ADR 0004](docs/adr/0004-media-ingestion.md).
+
+The worker needs ffprobe (`FFPROBE_PATH` or PATH; the Docker image installs ffmpeg)
+and the same object-storage and limit settings as the API.
+
+**Retries**: transient database/network/storage/ffprobe errors are retried automatically up to 5
 times with exponential backoff (2 s, 4 s, 8 s, … capped at 60 s, with jitter); other
 errors fail immediately (retrying a bug only repeats it). Messages are acknowledged
 only after the task finishes (`acks_late`) and returned to the queue if the worker

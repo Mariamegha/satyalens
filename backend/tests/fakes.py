@@ -1,4 +1,4 @@
-"""Test doubles: database session, object storage, video repository, ffprobe."""
+"""Test doubles: database session, object storage, repositories, ffprobe, task queue."""
 
 import asyncio
 import uuid
@@ -9,9 +9,10 @@ from types import TracebackType
 from typing import Any, BinaryIO
 
 from app.db.models import RunStatus, VerificationRun, Video, VideoStatus
-from app.media.probe import ProbeResult
+from app.media.metadata import MediaMetadata
+from app.repositories.processing import Claim, ClaimOutcome
 from app.services.task_queue import EnqueueError
-from app.storage.object_storage import StorageError
+from app.storage.object_storage import ObjectNotFoundError, StorageError
 
 # Secrets used in test settings; tests assert they never leak into responses or logs.
 TEST_DB_PASSWORD = "test-only-password"
@@ -73,17 +74,28 @@ class FakeStorage:
         fail_upload: bool = False,
         fail_delete: bool = False,
         fail_check: bool = False,
+        fail_download: bool = False,
     ) -> None:
         self.objects: dict[str, tuple[bytes, str]] = {}
         self.deleted: list[str] = []
+        self.downloads: list[Path] = []
         self.fail_upload = fail_upload
         self.fail_delete = fail_delete
         self.fail_check = fail_check
+        self.fail_download = fail_download
 
     async def upload_file(self, key: str, fileobj: BinaryIO, content_type: str) -> None:
         if self.fail_upload:
             raise StorageError("object storage upload failed (EndpointConnectionError)")
         self.objects[key] = (fileobj.read(), content_type)
+
+    async def download_file(self, key: str, path: Path) -> None:
+        if self.fail_download:
+            raise StorageError("object storage download failed (EndpointConnectionError)")
+        if key not in self.objects:
+            raise ObjectNotFoundError("object storage download: object not found")
+        path.write_bytes(self.objects[key][0])
+        self.downloads.append(path)
 
     async def delete_object(self, key: str) -> None:
         if self.fail_delete:
@@ -163,19 +175,40 @@ class FakeVideoRepository:
         return ordered[offset : offset + limit], len(ordered)
 
 
+def sample_metadata(**overrides: Any) -> MediaMetadata:
+    values: dict[str, Any] = {
+        "container_format": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration_seconds": 12.5,
+        "width": 1280,
+        "height": 720,
+        "video_codec": "h264",
+        "frame_rate": 25.0,
+        "has_audio": True,
+        "audio_codec": "aac",
+    }
+    values.update(overrides)
+    return MediaMetadata(**values)
+
+
 class FakeProber:
     """MediaProber stand-in; records what file it was asked to inspect."""
 
-    def __init__(self, duration: float | None = 12.5, error: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        duration: float | None = 12.5,
+        error: BaseException | None = None,
+        metadata: MediaMetadata | None = None,
+    ) -> None:
         self.duration = duration
         self.error = error
+        self.metadata = metadata
         self.calls: list[tuple[Path, bytes]] = []
 
-    async def probe(self, path: Path) -> ProbeResult:
+    async def probe(self, path: Path) -> MediaMetadata:
         self.calls.append((path, path.read_bytes()))
         if self.error is not None:
             raise self.error
-        return ProbeResult(duration_seconds=self.duration, format_name="mov,mp4,m4a,3gp,3g2,mj2")
+        return self.metadata or sample_metadata(duration_seconds=self.duration)
 
 
 class FakeTaskQueue:
@@ -197,3 +230,53 @@ class FakeTaskQueue:
     async def check(self) -> None:
         if self.fail_check:
             raise EnqueueError("task queue check failed (OperationalError)")
+
+
+class FakeProcessingRepository:
+    """In-memory ProcessingRepository: records every transition it is asked for."""
+
+    def __init__(
+        self,
+        outcome: ClaimOutcome = "claimed",
+        storage_key: str = "videos/2026/12/09/x.mp4",
+        size_bytes: int = len(MP4_BYTES),
+        fail_record_attempt: bool = False,
+    ) -> None:
+        self.outcome = outcome
+        self.storage_key = storage_key
+        self.size_bytes = size_bytes
+        self.fail_record_attempt = fail_record_attempt
+        self.claims: list[Claim] = []
+        self.inspected: list[MediaMetadata] = []
+        self.rejected: list[tuple[str, str]] = []
+        self.attempt_failures: list[str] = []
+        self.abandoned: list[tuple[str, str]] = []
+
+    async def claim_media_inspection(self, video_id: uuid.UUID, run_id: uuid.UUID) -> Claim:
+        claim = Claim(
+            self.outcome,
+            video_id,
+            run_id,
+            storage_key=self.storage_key,
+            size_bytes=self.size_bytes,
+            agent_run_id=uuid.uuid4(),
+            attempt=len(self.claims) + 1,
+        )
+        self.claims.append(claim)
+        return claim
+
+    async def record_media_inspected(self, claim: Claim, metadata: MediaMetadata) -> None:
+        self.inspected.append(metadata)
+
+    async def record_media_rejected(self, claim: Claim, error_code: str, message: str) -> None:
+        self.rejected.append((error_code, message))
+
+    async def record_attempt_failed(self, claim: Claim, error_type: str) -> None:
+        if self.fail_record_attempt:
+            raise ConnectionError("db down")
+        self.attempt_failures.append(error_type)
+
+    async def record_processing_abandoned(
+        self, video_id: uuid.UUID, run_id: uuid.UUID, error_type: str, message: str
+    ) -> None:
+        self.abandoned.append((error_type, message))

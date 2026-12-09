@@ -90,7 +90,7 @@ async def test_schema_has_core_tables_and_pgvector(session: AsyncSession) -> Non
     )
     assert CORE_TABLES | {"alembic_version"} == set(tables)
     version = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
-    assert version == "0002"
+    assert version == "0003"
     vector = await session.scalar(sa.text("SELECT 1 FROM pg_extension WHERE extname = 'vector'"))
     assert vector == 1
 
