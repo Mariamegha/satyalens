@@ -135,7 +135,7 @@ def test_session_factory_settings() -> None:
     assert factory.kw["bind"] is engine
 
 
-def test_metadata_has_no_tables_yet() -> None:
-    # F0.4 is infrastructure only; tables arrive with their own migrations.
-    assert Base.metadata.tables == {}
+def test_metadata_uses_naming_convention() -> None:
+    # Table registration itself is covered in test_models.py.
     assert Base.metadata.naming_convention["pk"] == "pk_%(table_name)s"
+    assert str(Base.metadata.naming_convention["fk"]).startswith("fk_")

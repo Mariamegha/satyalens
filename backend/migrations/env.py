@@ -15,16 +15,16 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import app.db.models  # noqa: F401  (registers every table on Base.metadata)
 from app.core.config import get_settings
 from app.db.base import Base
 
-# Import modules that define ORM models here (none yet), so autogenerate sees them:
-# import app.db.models  # noqa: F401
-
 config = context.config
 
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# Callers that run Alembic in-process (tests) set attributes["configure_logger"] = False
+# so alembic.ini's logging config does not replace the host process's logging.
+if config.config_file_name is not None and config.attributes.get("configure_logger", True):
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
