@@ -7,12 +7,17 @@ name = "satyalens-backend"
 version = "0.1.0"
 description = "SatyaLens: agentic verification of Indian-language video misinformation"
 requires-python = ">=3.11"
-# Runtime dependencies get added step by step (FastAPI arrives in 0.2).
-dependencies = []
+# Runtime dependencies get added step by step as each phase needs them.
+dependencies = [
+    "fastapi>=0.115",
+    "pydantic-settings>=2.6",
+    "uvicorn[standard]>=0.32",
+]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
+    "httpx2>=2.18",  # HTTP client used by fastapi.testclient.TestClient (Starlette 1.x)
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
@@ -44,3 +49,4 @@ markers = [
 python_version = "3.11"
 strict = true
 packages = ["app"]
+plugins = ["pydantic.mypy"]

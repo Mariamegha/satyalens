@@ -30,8 +30,25 @@ docker compose -f infra/docker-compose.yml --env-file .env ps
 cd backend; pytest; ruff check .; mypy; cd ..
 ```
 
+## Run the API
+
+```powershell
+cd backend
+uvicorn app.main:create_app --factory --reload
+```
+
+- `GET http://localhost:8000/health` returns `{"status": "ok", ...}`: liveness only; it
+  checks no database or other service.
+- Interactive docs at `http://localhost:8000/docs` (disabled when `ENVIRONMENT=production`).
+- Settings come from environment variables, then the repo-root `.env` (see `.env.example`).
+- Logs are one JSON object per line on stdout; set `LOG_JSON=false` for readable text.
+- Every response carries an `X-Request-ID` header. Errors always look like
+  `{"error": {"code", "message", "request_id"}}` and never include stack traces or
+  internal details; the full traceback is in the server log under that request id.
+
 | Service | URL |
 |---|---|
+| API | `http://localhost:8000` |
 | Postgres | `localhost:5432` |
 | Redis | `localhost:6379` |
 | MinIO API / console | `http://localhost:9000` / `http://localhost:9001` |
