@@ -47,13 +47,13 @@ def test_invalid_values_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_env_file_is_read_and_unrelated_keys_ignored(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
-    env_file.write_text("APP_NAME=From File\nPOSTGRES_PASSWORD=not-for-this-object\n")
+    env_file.write_text("APP_NAME=From File\nMINIO_ROOT_PASSWORD=not-for-this-object\n")
 
     settings = Settings(_env_file=env_file)
 
     assert settings.app_name == "From File"
-    # Secrets for other services are not loaded into the API settings object.
-    assert "postgres_password" not in settings.model_dump()
+    # Secrets for services the API does not use yet are not loaded at all.
+    assert "minio_root_password" not in settings.model_dump()
 
 
 def test_env_file_points_at_repo_root() -> None:

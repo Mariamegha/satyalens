@@ -1,0 +1,14 @@
+Alembic migrations for SatyaLens (async PostgreSQL via asyncpg).
+
+Run from the backend/ directory:
+
+    alembic upgrade head                              # apply all migrations
+    alembic current                                   # revision the database is at
+    alembic history --verbose                         # all revisions
+    alembic revision --autogenerate -m "add cases"    # new migration from model changes
+    alembic check                                     # fail if models and DB differ
+    alembic upgrade head --sql                        # print SQL without connecting
+
+The database URL comes from the application settings (POSTGRES_* in .env),
+never from alembic.ini. The app never calls Base.metadata.create_all():
+every schema change is a reviewed migration in versions/.

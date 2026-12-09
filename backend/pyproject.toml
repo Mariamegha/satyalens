@@ -12,6 +12,9 @@ dependencies = [
     "fastapi>=0.115",
     "pydantic-settings>=2.6",
     "uvicorn[standard]>=0.32",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +42,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "N"]
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # lets tests import shared helpers as `tests.fakes`
 addopts = "-ra --strict-markers"
 markers = [
     "integration: needs docker-compose services running",
@@ -50,3 +54,7 @@ python_version = "3.11"
 strict = true
 packages = ["app"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*"]  # ships no type stubs
+ignore_missing_imports = true
