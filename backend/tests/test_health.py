@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app import __version__
 from app.core.config import Settings
 from app.main import create_app
-from tests.fakes import TEST_DB_PASSWORD, FakeSessionFactory
+from tests.fakes import TEST_DB_PASSWORD, TEST_S3_SECRET, FakeSessionFactory, FakeStorage
 
 DB_SECRET_MESSAGE = 'password authentication failed for user "secret_admin" at db.internal'
 
@@ -60,54 +60,67 @@ def test_docs_disabled_in_production() -> None:
 
 # ---------------------------------------------------------------- liveness vs readiness
 
+ALL_OK = {"database": "ok", "object_storage": "ok"}
 
-def test_liveness_ignores_unreachable_database(client: TestClient) -> None:
-    # Test settings point the database at 127.0.0.1:1, where nothing listens.
+
+def test_liveness_ignores_unreachable_dependencies(client: TestClient) -> None:
+    # Test settings point the database and storage at 127.0.0.1:1, where nothing listens.
     assert client.get("/health").status_code == 200
 
 
-def _client_with_sessions(app: FastAPI, factory: FakeSessionFactory) -> Iterator[TestClient]:
+def _ready_client(
+    app: FastAPI, sessions: FakeSessionFactory, storage: FakeStorage
+) -> Iterator[TestClient]:
     with TestClient(app, raise_server_exceptions=False) as client:
-        app.state.db_session_factory = factory
+        app.state.db_session_factory = sessions
+        app.state.storage = storage
         yield client
 
 
 @pytest.fixture
 def ready_ok_client(app: FastAPI) -> Iterator[TestClient]:
-    yield from _client_with_sessions(app, FakeSessionFactory())
+    yield from _ready_client(app, FakeSessionFactory(), FakeStorage())
 
 
 @pytest.fixture
-def ready_error_client(app: FastAPI) -> Iterator[TestClient]:
-    yield from _client_with_sessions(
-        app, FakeSessionFactory(error=ConnectionRefusedError(DB_SECRET_MESSAGE))
+def ready_db_error_client(app: FastAPI) -> Iterator[TestClient]:
+    yield from _ready_client(
+        app, FakeSessionFactory(error=ConnectionRefusedError(DB_SECRET_MESSAGE)), FakeStorage()
     )
 
 
 @pytest.fixture
-def ready_slow_client(app: FastAPI) -> Iterator[TestClient]:
+def ready_db_slow_client(app: FastAPI) -> Iterator[TestClient]:
     # Slower than the 1 s db_ready_timeout in the test settings.
-    yield from _client_with_sessions(app, FakeSessionFactory(delay=5.0))
+    yield from _ready_client(app, FakeSessionFactory(delay=5.0), FakeStorage())
 
 
-def test_ready_when_database_answers(ready_ok_client: TestClient, app: FastAPI) -> None:
+@pytest.fixture
+def ready_storage_error_client(app: FastAPI) -> Iterator[TestClient]:
+    yield from _ready_client(app, FakeSessionFactory(), FakeStorage(fail_check=True))
+
+
+def test_ready_when_all_dependencies_answer(ready_ok_client: TestClient, app: FastAPI) -> None:
     response = ready_ok_client.get("/health/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "checks": {"database": "ok"}}
+    assert response.json() == {"status": "ready", "checks": ALL_OK}
     session = app.state.db_session_factory.sessions[0]
     assert session.executed == ["SELECT 1"]
     assert session.closed
 
 
 def test_not_ready_when_database_errors(
-    ready_error_client: TestClient, caplog: pytest.LogCaptureFixture
+    ready_db_error_client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING, logger="app.health"):
-        response = ready_error_client.get("/health/ready")
+        response = ready_db_error_client.get("/health/ready")
 
     assert response.status_code == 503
-    assert response.json() == {"status": "unavailable", "checks": {"database": "unavailable"}}
+    assert response.json() == {
+        "status": "unavailable",
+        "checks": {"database": "unavailable", "object_storage": "ok"},
+    }
     # The driver's message (user, host) reaches neither the client nor the logs.
     for leaked in ("secret_admin", "db.internal", "password authentication"):
         assert leaked not in response.text
@@ -116,19 +129,32 @@ def test_not_ready_when_database_errors(
     assert getattr(record, "error_type", None) == "ConnectionRefusedError"
 
 
-def test_not_ready_when_database_is_too_slow(ready_slow_client: TestClient) -> None:
-    response = ready_slow_client.get("/health/ready")
+def test_not_ready_when_database_is_too_slow(ready_db_slow_client: TestClient) -> None:
+    response = ready_db_slow_client.get("/health/ready")
 
     assert response.status_code == 503
-    assert response.json()["checks"] == {"database": "unavailable"}
+    assert response.json()["checks"]["database"] == "unavailable"
 
 
-def test_not_ready_against_real_unreachable_database(settings: Settings) -> None:
-    """No mocks: the real engine tries 127.0.0.1:1 and must fail cleanly as 503."""
+def test_not_ready_when_storage_is_unavailable(ready_storage_error_client: TestClient) -> None:
+    response = ready_storage_error_client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "unavailable",
+        "checks": {"database": "ok", "object_storage": "unavailable"},
+    }
+
+
+def test_not_ready_against_real_unreachable_dependencies(settings: Settings) -> None:
+    """No mocks: the real engine and S3 client try 127.0.0.1:1 and fail cleanly as 503."""
     with TestClient(create_app(settings)) as client:
         response = client.get("/health/ready")
 
     assert response.status_code == 503
-    assert response.json() == {"status": "unavailable", "checks": {"database": "unavailable"}}
-    for leaked in (TEST_DB_PASSWORD, "127.0.0.1", "asyncpg", "Traceback"):
+    assert response.json() == {
+        "status": "unavailable",
+        "checks": {"database": "unavailable", "object_storage": "unavailable"},
+    }
+    for leaked in (TEST_DB_PASSWORD, TEST_S3_SECRET, "127.0.0.1", "asyncpg", "Traceback"):
         assert leaked not in response.text

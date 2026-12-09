@@ -1,8 +1,9 @@
 """Shared fixtures. Tests never read the developer's real `.env` file.
 
-The test settings point the database at 127.0.0.1:1, where nothing listens, so
-no test can accidentally touch the real local PostgreSQL. Tests that need a
-working database session use fakes (see tests/fakes.py).
+The test settings point the database at 127.0.0.1:1 and object storage at
+http://127.0.0.1:1, where nothing listens, so no unit test can accidentally touch
+the real local PostgreSQL or SILO. Tests that need working dependencies use
+fakes (see tests/fakes.py).
 """
 
 from collections.abc import Iterator
@@ -14,7 +15,7 @@ from pydantic import SecretStr
 
 from app.core.config import Settings
 from app.main import create_app
-from tests.fakes import TEST_DB_PASSWORD
+from tests.fakes import TEST_DB_PASSWORD, TEST_S3_SECRET
 
 
 @pytest.fixture
@@ -30,6 +31,11 @@ def settings() -> Settings:
         postgres_password=SecretStr(TEST_DB_PASSWORD),
         db_connect_timeout=1.0,
         db_ready_timeout=1.0,
+        s3_endpoint_url="http://127.0.0.1:1",
+        s3_access_key="test-access-key",
+        s3_secret_key=SecretStr(TEST_S3_SECRET),
+        s3_connect_timeout=0.5,
+        storage_ready_timeout=1.0,
     )
 
 
@@ -40,7 +46,7 @@ def app(settings: Settings) -> FastAPI:
 
 @pytest.fixture
 def client(app: FastAPI) -> Iterator[TestClient]:
-    # `with` runs the lifespan (engine created and disposed, no connection made).
+    # `with` runs the lifespan (engine and storage client created, no connection made).
     # raise_server_exceptions=False: return the 500 response clients would see,
     # instead of re-raising the exception inside the test.
     with TestClient(app, raise_server_exceptions=False) as test_client:

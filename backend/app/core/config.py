@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -31,6 +31,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",  # .env holds keys for other services; ignore them here
         case_sensitive=False,
+        populate_by_name=True,  # allow Settings(s3_bucket=...) alongside env aliases
     )
 
     app_name: str = "SatyaLens API"
@@ -53,6 +54,35 @@ class Settings(BaseSettings):
     db_pool_recycle: int = Field(default=1800, ge=-1)  # seconds before a connection is replaced
     db_connect_timeout: float = Field(default=5.0, gt=0)  # seconds to open a new connection
     db_ready_timeout: float = Field(default=3.0, gt=0)  # budget for the /health/ready check
+
+    # --- Object storage (S3 API; locally the SILO service from docker-compose) ---
+    # Credentials fall back to the docker-compose MINIO_* variables. Set S3_ACCESS_KEY /
+    # S3_SECRET_KEY to use a dedicated, least-privilege key instead of the root user.
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key: str = Field(
+        default="", validation_alias=AliasChoices("S3_ACCESS_KEY", "MINIO_ROOT_USER")
+    )
+    s3_secret_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("S3_SECRET_KEY", "MINIO_ROOT_PASSWORD"),
+    )
+    s3_bucket: str = Field(
+        default="satyalens-media", validation_alias=AliasChoices("S3_BUCKET", "MINIO_BUCKET")
+    )
+    s3_region: str = "us-east-1"
+    s3_connect_timeout: float = Field(default=3.0, gt=0)
+    s3_read_timeout: float = Field(default=60.0, gt=0)
+    storage_ready_timeout: float = Field(default=3.0, gt=0)  # budget for /health/ready
+
+    # --- Video submission limits ---
+    video_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)  # 200 MiB
+    video_max_duration_seconds: float = Field(default=180.0, gt=0)  # project scope: <= 3 min
+    # ffprobe validates the container and measures duration. Empty = look it up on PATH.
+    ffprobe_path: str = ""
+    # true: reject uploads when ffprobe is unavailable. false: accept them without a
+    # duration check (duration stays NULL) and log a warning.
+    ffprobe_required: bool = False
+    ffprobe_timeout: float = Field(default=30.0, gt=0)
 
     @property
     def docs_enabled(self) -> bool:

@@ -22,6 +22,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.exceptions import AppError
+
 logger = logging.getLogger("app.request")
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -148,7 +150,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     return error_response(request, 500, "internal_error", _GENERIC_MESSAGE)
 
 
+async def app_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Expected, typed application errors: their message is written for clients."""
+    assert isinstance(exc, AppError)
+    return error_response(request, exc.status_code, exc.code, exc.message)
+
+
 def register_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(AppError, app_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
