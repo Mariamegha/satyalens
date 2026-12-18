@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SatyaLens Architecture</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+  :root {
+    --ink: #10233f; --muted: #4a5a72; --line: #d6dde8;
+    --blue: #1f5fbf; --blue-bg: #eef4fd; --blue-br: #c9dcf6;
+    --green: #2e7d32; --green-bg: #eff7ee; --green-br: #cfe6cc;
+    --teal: #0f766e; --teal-bg: #ebf7f5; --teal-br: #c4e6e1;
+    --purple: #5b3fc4; --purple-bg: #f3f0fd; --purple-br: #d9d0f7;
+    --amber: #b45309; --amber-bg: #fdf6e9; --amber-br: #f2dcb3;
+    --brand: #0b6e4f;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1600px; background: #ffffff; color: var(--ink);
+         font-family: "Segoe UI", "Inter", Arial, sans-serif; padding: 18px 20px 20px; }
+
+  header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-bottom: 14px; }
+  .legend { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+  .brand { text-align: center; }
+  .brand h1 { font-size: 46px; font-weight: 800; letter-spacing: 0.5px; color: var(--ink);
+              display: flex; align-items: center; justify-content: center; gap: 12px; line-height: 1.05; }
+  .brand h1 i { color: var(--brand); font-size: 50px; }
+  .brand h1 span { color: var(--brand); }
+  .brand p { font-size: 19px; color: var(--muted); margin-top: 2px; }
+  .brand p b { color: var(--ink); }
+  .tagline { justify-self: end; background: #e7f5ef; border: 1px solid #bfe3d3; color: #0b4f39;
+             font-weight: 700; font-size: 18px; padding: 10px 18px; border-radius: 12px; }
+
+  .flow { display: grid; grid-template-columns: 1fr 22px 1fr 22px 1fr 22px 1.25fr 22px 1fr; align-items: stretch; }
+  .arrow { display: flex; align-items: center; justify-content: center; color: #6b7a90; font-size: 22px; }
+
+  .col { border-radius: 16px; padding: 14px 12px 12px; border: 1.5px solid; display: flex; flex-direction: column; gap: 8px; }
+  .c-blue { background: var(--blue-bg); border-color: var(--blue-br); }
+  .c-green { background: var(--green-bg); border-color: var(--green-br); }
+  .c-teal { background: var(--teal-bg); border-color: var(--teal-br); }
+  .c-purple { background: var(--purple-bg); border-color: var(--purple-br); }
+  .c-amber { background: var(--amber-bg); border-color: var(--amber-br); }
+
+  .col-head { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 2px; }
+  .num { flex: none; width: 34px; height: 34px; border-radius: 50%; color: #fff; font-weight: 800; font-size: 18px;
+         display: flex; align-items: center; justify-content: center; }
+  .col-head h2 { font-size: 19px; line-height: 1.15; font-weight: 800; }
+  .col-head p { font-size: 13px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+          display: flex; gap: 9px; align-items: flex-start; }
+  .card > i { font-size: 24px; flex: none; margin-top: 1px; }
+  .card h3 { font-size: 14px; font-weight: 700; line-height: 1.2; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .card p { font-size: 12px; color: var(--muted); line-height: 1.3; margin-top: 1px; }
+  .c-blue .card > i { color: var(--blue); } .c-green .card > i { color: var(--green); }
+  .c-teal .card > i { color: var(--teal); } .c-amber .card > i { color: var(--amber); }
+
+  .built { font-size: 10.5px; font-weight: 700; color: #1b5e20; background: #dcf1dc; border: 1px solid #b6deb6;
+           padding: 0 6px; border-radius: 6px; line-height: 16px; }
+
+  .down { text-align: center; color: #7f8ca0; font-size: 18px; line-height: 1; margin: -3px 0; }
+  .stack { background: #fff; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; }
+  .stack h4 { font-size: 14px; font-weight: 700; display: flex; gap: 7px; align-items: center; }
+  .stack h4 i { font-size: 22px; color: var(--teal); }
+  .stack p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .agents-title { align-self: center; background: #e6e0fb; color: var(--purple); font-weight: 800; font-size: 18px;
+                  padding: 4px 18px; border-radius: 10px; display: flex; gap: 8px; align-items: center; margin-top: -2px; }
+  .agents-sub { text-align: center; font-size: 12px; color: var(--muted); margin-top: -4px; }
+  .agent { background: #fff; border: 1px solid var(--purple-br); border-radius: 12px; padding: 9px 11px; }
+  .agent-head { display: flex; gap: 9px; align-items: center; }
+  .agent-head i { font-size: 26px; color: var(--purple); }
+  .agent-head h3 { font-size: 15.5px; font-weight: 800; }
+  .agent-head small { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
+  .agent ul { list-style: none; margin: 5px 0 0 2px; display: grid; gap: 1px; }
+  .agent li { font-size: 12.5px; line-height: 1.3; padding-left: 14px; position: relative; }
+  .agent li::before { content: ""; position: absolute; left: 2px; top: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--purple); }
+  .verify { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
+  .badge { border: 2px solid #c5b8f5; border-radius: 12px; text-align: center; padding: 6px 10px; background: #faf8ff; }
+  .badge small { display: block; font-size: 11px; font-weight: 700; color: var(--purple); }
+  .badge b { display: block; font-size: 19px; color: #b45309; font-weight: 800; }
+  .badge span { font-size: 12px; font-weight: 700; color: var(--ink); }
+  .scale { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .scale span { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid; }
+
+  .review { background: #fff; border: 1px solid var(--amber-br); border-radius: 12px; padding: 9px 11px; }
+  .review h3 { font-size: 15.5px; font-weight: 800; display: flex; gap: 8px; align-items: center; }
+  .review h3 i { color: var(--amber); font-size: 24px; }
+  .checks { list-style: none; margin-top: 4px; display: grid; gap: 1px; }
+  .checks li { font-size: 12.5px; display: flex; gap: 6px; align-items: flex-start; line-height: 1.3; }
+  .checks li i { color: #2e7d32; font-size: 15px; margin-top: 1px; }
+
+  footer { margin-top: 14px; display: grid; grid-template-columns: auto 1fr; gap: 0; border: 1.5px solid #bfe3d3;
+           background: #f2faf6; border-radius: 16px; padding: 12px 18px; align-items: center; }
+  .trust { display: flex; gap: 12px; align-items: center; padding-right: 22px; border-right: 1.5px solid #bfe3d3; }
+  .trust > i { font-size: 40px; color: var(--brand); }
+  .trust h3 { font-size: 19px; font-weight: 800; }
+  .trust p { font-size: 13px; color: var(--muted); max-width: 300px; }
+  .rows { padding-left: 22px; display: grid; gap: 7px; }
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .row > b { font-size: 14px; width: 96px; color: var(--brand); }
+  .chip { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 600;
+          background: #fff; border: 1px solid #cfe6db; border-radius: 999px; padding: 3px 10px; }
+  .chip i { font-size: 17px; color: var(--brand); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="legend"><span class="built">Built</span> already implemented (F0.1 to F1.1) &nbsp;·&nbsp; all other blocks are planned</div>
+  <div class="brand">
+    <h1><i class="ti ti-eye-check"></i><em style="font-style:normal">SATYA<span>LENS</span></em></h1>
+    <p>Agentic <b>misinformation verification</b> for <b>Indian-language videos</b></p>
+  </div>
+  <div class="tagline">Every claim checked. Every verdict has evidence.</div>
+</header>
+
+<div class="flow">
+
+  <!-- 1 Intake -->
+  <section class="col c-blue">
+    <div class="col-head"><div class="num" style="background:var(--blue)">1</div>
+      <div><h2>Multi-channel video intake</h2><p>Accept suspicious videos wherever people find them</p></div></div>
+    <div class="card"><i class="ti ti-upload"></i><div><h3>Dashboard upload <span class="built">Built</span></h3><p>MP4, WebM, MOV with size, format and duration checks</p></div></div>
+    <div class="card"><i class="ti ti-api"></i><div><h3>Submission API <span class="built">Built</span></h3><p>Submit, status and detail endpoints for partners</p></div></div>
+    <div class="card"><i class="ti ti-link"></i><div><h3>Link submission</h3><p>YouTube, Instagram, X and ShareChat URLs</p></div></div>
+    <div class="card"><i class="ti ti-brand-whatsapp"></i><div><h3>WhatsApp tipline</h3><p>Citizens forward viral videos and voice notes</p></div></div>
+    <div class="card"><i class="ti ti-brand-telegram"></i><div><h3>Telegram bot</h3><p>Forwarded videos and channel posts</p></div></div>
+    <div class="card"><i class="ti ti-files"></i><div><h3>Fact-checker bulk upload</h3><p>Batch queue for newsroom desks</p></div></div>
+    <div class="card"><i class="ti ti-database"></i><div><h3>Secure storage <span class="built">Built</span></h3><p>Object storage; only IDs travel through the queue</p></div></div>
+  </section>
+  <div class="arrow"><i class="ti ti-arrow-right"></i></div>
+
+  <!-- 2 Ingestion -->
+  <section class="col c-green">
+    <div class="col-head"><div class="num" style="background:var(--green)">2</div>
+      <div><h2>Media ingestion &amp; preprocessing</h2><p>Validate the stored file and split it into audio and frames</p></div></div>
+    <div class="card"><i class="ti ti-stack-2"></i><div><h3>Async job queue <span class="built">Built</span></h3><p>Celery + Redis, retries, idempotent tasks</p></div></div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="card"><i class="ti ti-file-search"></i><div><h3>Media inspection <span class="built">Built</span></h3><p>ffprobe: format, duration, resolution, codecs, audio; rejects unreadable files</p></div></div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="card"><i class="ti ti-wave-sine"></i><div><h3>Audio extraction</h3><p>16 kHz mono, loudness normalised</p></div></div>
+    <div class="card"><i class="ti ti-microphone-2"></i><div><h3>Voice activity detection</h3><p>Speech segments; music and silence removed</p></div></div>
+    <div class="card"><i class="ti ti-language"></i><div><h3>Language identification</h3><p>22 Indian languages and code-mixed speech</p></div></div>
+    <div class="card"><i class="ti ti-photo-scan"></i><div><h3>Keyframe &amp; scene extraction</h3><p>Scene cuts and representative frames</p></div></div>
+  </section>
+  <div class="arrow"><i class="ti ti-arrow-right"></i></div>
+
+  <!-- 3 Extraction -->
+  <section class="col c-teal">
+    <div class="col-head"><div class="num" style="background:var(--teal)">3</div>
+      <div><h2>Multimodal extraction</h2><p>Turn speech, on-screen text and visuals into one timeline</p></div></div>
+    <div class="card"><i class="ti ti-message-2"></i><div><h3>Indic speech-to-text</h3><p>ASR plus speaker diarization (who said what)</p></div></div>
+    <div class="card"><i class="ti ti-scan"></i><div><h3>OCR on frames</h3><p>Captions, banners and tickers in Indic scripts</p></div></div>
+    <div class="card"><i class="ti ti-face-id"></i><div><h3>Visual signals</h3><p>Faces, logos, landmarks, reverse image search</p></div></div>
+    <div class="card"><i class="ti ti-transform"></i><div><h3>Translation &amp; normalisation</h3><p>English pivot; original language kept alongside</p></div></div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="stack"><h4><i class="ti ti-timeline"></i>Unified content timeline</h4>
+      <p>Timestamped transcript, on-screen text, frames and speakers in one record per video</p></div>
+  </section>
+  <div class="arrow"><i class="ti ti-arrow-right"></i></div>
+
+  <!-- AI agents -->
+  <section class="col c-purple">
+    <div class="agents-title"><i class="ti ti-robot"></i>AI agents</div>
+    <div class="agents-sub">LangGraph + Gemini · every step logged in agent_runs</div>
+    <div class="agent">
+      <div class="agent-head"><i class="ti ti-list-search"></i><h3>4. Claim extraction agent<small>Find what needs checking</small></h3></div>
+      <ul><li>Check-worthy factual claims, deduplicated</li><li>Linked to exact timestamps and speakers</li><li>Topic and potential-harm tagging</li></ul>
+    </div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="agent">
+      <div class="agent-head"><i class="ti ti-world-search"></i><h3>5. Evidence retrieval agent<small>Gather sources for and against</small></h3></div>
+      <ul><li>Fact-check archives and trusted news</li><li>PIB and official government sources</li><li>pgvector match to past fact-checks</li><li>Source credibility scoring</li></ul>
+    </div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="agent">
+      <div class="agent-head"><i class="ti ti-fingerprint"></i><h3>6. Media forensics agent<small>Is the video itself genuine?</small></h3></div>
+      <ul><li>Deepfake and voice-clone signals</li><li>Old footage reused out of context</li><li>Edits, splices and metadata mismatch</li></ul>
+    </div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="agent">
+      <div class="agent-head"><i class="ti ti-scale"></i><h3>7. Verification agent<small>Reason over evidence, give a verdict</small></h3></div>
+      <div class="verify">
+        <ul><li>Weighs evidence per claim</li><li>Verdict, confidence and citations</li><li>Explainable reasoning</li></ul>
+        <div class="badge"><small>VERDICT</small><b>Misleading</b><span>82% confidence</span></div>
+      </div>
+      <div class="scale">
+        <span style="color:#1b5e20;background:#e3f3e3;border-color:#b6deb6">True</span>
+        <span style="color:#a12b2b;background:#fbe6e6;border-color:#f1bcbc">False</span>
+        <span style="color:#8a4b06;background:#fdf0dc;border-color:#f2d3a0">Misleading</span>
+        <span style="color:#8a4b06;background:#fdf0dc;border-color:#f2d3a0">Missing context</span>
+        <span style="color:#4a5a72;background:#eef1f5;border-color:#d6dde8">Unverifiable</span>
+      </div>
+    </div>
+  </section>
+  <div class="arrow"><i class="ti ti-arrow-right"></i></div>
+
+  <!-- Review + outputs -->
+  <section class="col c-amber">
+    <div class="col-head"><div class="num" style="background:var(--amber)">8</div>
+      <div><h2>Human review &amp; final outputs</h2><p>Fact-checkers stay in control of what gets published</p></div></div>
+    <div class="review">
+      <h3><i class="ti ti-user-check"></i>Human-in-the-loop review</h3>
+      <ul class="checks">
+        <li><i class="ti ti-check"></i>Queue: low confidence or high harm first</li>
+        <li><i class="ti ti-check"></i>Approve, edit or override each verdict</li>
+        <li><i class="ti ti-check"></i>Decision log with reviewer and notes <span class="built">Built</span></li>
+      </ul>
+    </div>
+    <div class="down"><i class="ti ti-arrow-down"></i></div>
+    <div class="card"><i class="ti ti-gauge"></i><div><h3>Verdict card</h3><p>Verdict and confidence per claim and per video</p></div></div>
+    <div class="card"><i class="ti ti-file-certificate"></i><div><h3>Evidence report</h3><p>Claims, timestamps, sources and provenance</p></div></div>
+    <div class="card"><i class="ti ti-speakerphone"></i><div><h3>Local-language explainer</h3><p>Short text and voice note in the viewer's language</p></div></div>
+    <div class="card"><i class="ti ti-share"></i><div><h3>Shareable fact-check</h3><p>WhatsApp-ready image card and link</p></div></div>
+    <div class="card"><i class="ti ti-shield-check"></i><div><h3>Audit trail</h3><p>Every agent step and human decision, retained</p></div></div>
+  </section>
+</div>
+
+<footer>
+  <div class="trust"><i class="ti ti-shield-lock"></i>
+    <div><h3>Trust &amp; privacy by design</h3><p>No logging of user video content · safe error messages · provenance for every evidence item</p></div></div>
+  <div class="rows">
+    <div class="row"><b>Delivered to</b>
+      <span class="chip"><i class="ti ti-user-search"></i>Fact-checkers</span>
+      <span class="chip"><i class="ti ti-news"></i>Newsrooms</span>
+      <span class="chip"><i class="ti ti-shield-half"></i>Platform trust &amp; safety</span>
+      <span class="chip"><i class="ti ti-brand-whatsapp"></i>Citizens via WhatsApp</span>
+      <span class="chip"><i class="ti ti-layout-dashboard"></i>Flutter web dashboard</span></div>
+    <div class="row"><b>Foundation</b>
+      <span class="chip"><i class="ti ti-bolt"></i>FastAPI</span>
+      <span class="chip"><i class="ti ti-database"></i>PostgreSQL + pgvector</span>
+      <span class="chip"><i class="ti ti-stack-2"></i>Celery + Redis</span>
+      <span class="chip"><i class="ti ti-cloud"></i>S3 object storage</span>
+      <span class="chip"><i class="ti ti-sparkles"></i>Gemini + LangGraph</span>
+      <span class="chip"><i class="ti ti-brand-docker"></i>Docker Compose</span></div>
+  </div>
+</footer>
+
+</body>
+</html>
